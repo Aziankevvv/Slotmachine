@@ -24,8 +24,8 @@ local SYMBOLS = {
     {name = "dollar", file = "dollar.nfp", weight = 10, payout = 8, short = "$"},
     {name = "seven", file = "7.nfp", weight = 15, payout = 6, short = "7"},
     {name = "bell", file = "bell.nfp", weight = 20, payout = 4, short = "B"},
-    {name = "orange", file = "orange.nfp", weight = 30, payout = 2, short = "O"},
-    {name = "none", file = "none.nfp", weight = 20, payout = 0, short = "-"}
+    {name = "orange", file = "orange.nfp", weight = 40, payout = 2, short = "O"},
+    {name = "none", file = "none.nfp", weight = 10, payout = 0, short = "-"}
 }
 
 local function peripheralHasType(name, wanted)
