@@ -3,10 +3,11 @@
 
 local BANK_SERVER_ID = 0       -- Set to the computer ID running the bank server.
 local ATM_NAME = "slot-machine"
-local BET = 1                  -- Bank dollars charged per spin.
 local PROTOCOL = "banking"
 local COIN_AMOUNT, COIN_RATIO, COIN_NAME = 0, 1, "Floppy Dollar"
 local symbols = {"7", "DIA", "EMR", "CHERRY", "BELL", "STAR"}
+local bet, betBuffer = 1, ""
+local inputMode = "pin"
 
 -- Monitor and drive can be local or exposed through a wired modem network.
 local monitorName, driveName, modemSide
@@ -62,10 +63,10 @@ local function draw()
     center(1, "FLOPPY SLOTS", colors.yellow)
     center(2, "Guthaben: Bankkonto auf Diskette", colors.lightGray)
     center(4, "[ " .. result[1] .. " ] [ " .. result[2] .. " ] [ " .. result[3] .. " ]", colors.lime)
-    center(6, "Einsatz: $" .. BET .. "   7 7 7 = $10 | DIA = $5 | EMR = $3", colors.white)
-    center(7, "Andere Dreier = $2 | Gewinn wird gutgeschrieben", colors.lightGray)
+    center(6, "Einsatz: $" .. bet .. "  (hier tippen zum Aendern)", colors.white)
+    center(7, "777 x10 | DIA x5 | EMR x3 | andere Dreier x2", colors.lightGray)
     center(9, message, colors.orange)
-    if cardId then center(10, "Karte: " .. tostring(cardId) .. "   PIN: " .. string.rep("*", #pin), colors.cyan) end
+    if cardId then center(10, "Karte: " .. tostring(cardId) .. "  PIN: " .. string.rep("*", #pin) .. "  Einsatz: " .. (inputMode == "bet" and betBuffer or ""), colors.cyan) end
 
     local cellW = math.max(3, math.floor((width - 4) / 3))
     local gap = 1
@@ -80,7 +81,7 @@ local function draw()
             label == "OK" and colors.green or (label == "CLR" and colors.red or colors.gray), colors.white)
     end
     button(math.max(1, math.floor((width - 12) / 2)), height - 1,
-        math.min(width, math.floor((width - 12) / 2) + 11), height, "SPIN  $" .. BET,
+        math.min(width, math.floor((width - 12) / 2) + 11), height, "SPIN  $" .. bet,
         colors.blue, colors.white)
 end
 
@@ -98,32 +99,45 @@ end
 
 local function payout(a, b, c)
     if a ~= b or b ~= c then return 0 end
-    if a == "7" then return 10 end
-    if a == "DIA" then return 5 end
-    if a == "EMR" then return 3 end
-    return 2
+    if a == "7" then return bet * 10 end
+    if a == "DIA" then return bet * 5 end
+    if a == "EMR" then return bet * 3 end
+    return bet * 2
 end
 
 local function spin()
     if busy then return end
     if not cardId then message = "Erst Diskette einlegen"; draw(); return end
+    if inputMode == "bet" then message = "Einsatz zuerst mit OK bestaetigen"; draw(); return end
     if #pin ~= 5 then message = "Bitte zuerst 5-stellige PIN eingeben"; draw(); return end
+    if not tonumber(bet) or bet < 1 or bet ~= math.floor(bet) then message = "Einsatz muss mindestens $1 sein"; draw(); return end
     busy, message = true, "Einsatz wird gebucht..."
     draw()
-    local ok, response = request("wit", BET)
+    local ok, response = request("wit", bet)
     if not ok then
         busy, message = false, "Abbuchung fehlgeschlagen: " .. response
         draw()
         return
     end
 
-    message = "Viel Glueck!"
-    for frame = 1, 18 do
-        result = {symbols[math.random(#symbols)], symbols[math.random(#symbols)], symbols[math.random(#symbols)]}
+    message = "Walzen drehen..."
+    local targets = {symbols[math.random(#symbols)], symbols[math.random(#symbols)], symbols[math.random(#symbols)]}
+    local stopAt, stopped = {16, 23, 30}, {false, false, false}
+    for frame = 1, 30 do
+        for reel = 1, 3 do
+            if not stopped[reel] then
+                local remaining = stopAt[reel] - frame
+                local interval = remaining > 7 and 1 or (remaining > 3 and 2 or 3)
+                if frame >= stopAt[reel] then
+                    result[reel], stopped[reel] = targets[reel], true
+                elseif frame % interval == 0 then
+                    result[reel] = symbols[math.random(#symbols)]
+                end
+            end
+        end
         draw()
-        sleep(0.09 + frame * 0.008)
+        sleep(0.08)
     end
-    result = {symbols[math.random(#symbols)], symbols[math.random(#symbols)], symbols[math.random(#symbols)]}
     local win = payout(result[1], result[2], result[3])
     if win > 0 then
         local paid, detail = request("dep", win)
@@ -148,10 +162,28 @@ local function hitButton(x, y)
         local top, bottom = y1 + row * 2, y1 + row * 2
         if x >= x1 and x < x1 + cellW and y >= top and y <= bottom then
             local label = ({"1","2","3","4","5","6","7","8","9","CLR","0","OK"})[i]
-            if label == "CLR" then pin = ""
+            if label == "CLR" then
+                if inputMode == "bet" then betBuffer = "" else pin = "" end
             elseif label == "OK" then
-                if #pin == 5 then message = "PIN angenommen - SPIN druecken" else message = "PIN muss genau 5 Ziffern haben" end
-            elseif #pin < 5 then pin = pin .. label end
+                if inputMode == "bet" then
+                    local newBet = tonumber(betBuffer)
+                    if newBet and newBet >= 1 and newBet == math.floor(newBet) then
+                        bet = newBet
+                        message = "Einsatz auf $" .. bet .. " gesetzt"
+                    else
+                        message = "Einsatz muss eine ganze Zahl ab $1 sein"
+                    end
+                    inputMode, betBuffer = "pin", ""
+                elseif #pin == 5 then
+                    message = "PIN angenommen - SPIN druecken"
+                else
+                    message = "PIN muss genau 5 Ziffern haben"
+                end
+            elseif inputMode == "bet" and #betBuffer < 9 then
+                betBuffer = betBuffer .. label
+            elseif inputMode == "pin" and #pin < 5 then
+                pin = pin .. label
+            end
             return true
         end
     end
@@ -176,7 +208,13 @@ while true do
         draw()
     elseif event == "monitor_touch" and side == monitorName then
         if not busy then
-            if y == height and x >= math.floor((width - 12) / 2) then spin()
+            if y == 6 then
+                inputMode, betBuffer = "bet", ""
+                message = "Einsatz-Ziffern tippen, dann OK"
+            elseif y == 10 then
+                inputMode = "pin"
+                message = "PIN-Ziffern tippen, dann OK"
+            elseif y == height and x >= math.floor((width - 12) / 2) then spin()
             else hitButton(x, y) end
             draw()
         end
