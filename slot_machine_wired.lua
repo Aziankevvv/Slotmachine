@@ -180,22 +180,26 @@ local function safePlayNote(instrument, volume, pitch)
     pcall(speaker.playNote, instrument, volume, pitch)
 end
 
-local function playWinSound()
-    if not speaker then return end
-    for i, pitch in ipairs({15, 18, 21}) do
-        safePlayNote("bell", SOUND_VOLUME, pitch)
-        if i < 3 then sleep(0.12) end
-    end
-end
+local WIN_SOUNDS = {
+    orange = {instrument = "banjo", pitches = {10, 14, 17}, gap = 0.14},
+    bell = {instrument = "cow_bell", pitches = {17, 14, 17}, gap = 0.18},
+    seven = {instrument = "pling", pitches = {15, 18, 22, 24}, gap = 0.12},
+    dollar = {instrument = "chime", pitches = {12, 19, 23}, gap = 0.16},
+    diamond = {instrument = "bell", pitches = {18, 21, 24}, gap = 0.20, repeats = 3, repeatGap = 0.30}
+}
 
-local function playDiamondJackpotSound()
+local function playWinSound(symbolName)
     if not speaker then return end
-    for repeatCount = 1, 3 do
-        for noteIndex, pitch in ipairs({18, 21, 24}) do
-            safePlayNote("bell", SOUND_VOLUME, pitch)
-            if noteIndex < 3 then sleep(0.20) end
+    local sound = WIN_SOUNDS[symbolName]
+    if not sound then return end
+
+    local repeats = sound.repeats or 1
+    for repeatCount = 1, repeats do
+        for noteIndex, pitch in ipairs(sound.pitches) do
+            safePlayNote(sound.instrument, SOUND_VOLUME, pitch)
+            if noteIndex < #sound.pitches then sleep(sound.gap) end
         end
-        if repeatCount < 3 then sleep(0.30) end
+        if repeatCount < repeats then sleep(sound.repeatGap or 0.25) end
     end
 end
 
@@ -508,11 +512,7 @@ local function spin()
         if credited then
             if cardId == spinCardId and pin == spinPin then balance = tonumber(newBalance) end
             status = "WIN! $" .. prize .. " credited"
-            if finalSymbols[1].name == "diamond" then
-                playDiamondJackpotSound()
-            else
-                playWinSound()
-            end
+            playWinSound(finalSymbols[1].name)
         else
             status = "Payout failed: " .. newBalance
         end
