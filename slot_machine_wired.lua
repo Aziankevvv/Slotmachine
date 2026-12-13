@@ -1,7 +1,7 @@
 -- Slot machine for the Mavric Pastebin bank server (ComputerCraft / CC:Tweaked).
 -- Put this on a separate computer with a monitor, modem, and disk drive.
 
-local BANK_SERVER_ID = 0       -- Set to the computer ID running the bank server.
+local BANK_SERVER_ID = 6829    -- Computer ID running the bank server.
 local ATM_NAME = "slot-machine"
 local PROTOCOL = "banking"
 local COIN_AMOUNT, COIN_RATIO, COIN_NAME = 0, 1, "Floppy Dollar"
