@@ -6,9 +6,15 @@ local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
 
 local BASE_BET = 5
-local BET_ADJUSTMENTS = {-50, 50, 100, 500, 1000}
-local BET_LABELS = {"-$50", "+$50", "+$100", "+$500", "+$1000"}
-local MAX_BET = 9007199254740991
+local BET_BUTTONS = {
+    {label = "-$5", amount = -5},
+    {label = "CLR $5", reset = true},
+    {label = "+$15", amount = 15},
+    {label = "+$30", amount = 30},
+    {label = "+$50", amount = 50},
+    {label = "+$100", amount = 100}
+}
+local MAX_BET = math.floor(9007199254740991 / BASE_BET) * BASE_BET
 local bet = BASE_BET
 
 local SYMBOLS = {
@@ -156,19 +162,20 @@ local function drawHomeCompact()
     term.setBackgroundColor(colors.black)
     term.clear()
     centered(1, cardId and ("$" .. prettyBalance()) or "NO DISK", colors.lightBlue)
-    centered(2, (finalSymbols[1].short .. " " .. finalSymbols[2].short .. " " .. finalSymbols[3].short), colors.yellow)
+    centered(2, "$" .. bet, colors.yellow)
+    fillButton(math.max(1, screenW - 2), 2, screenW, 2, "GO", colors.blue)
 
     local third = math.floor(screenW / 3)
-    for i = 1, 5 do
+    local compactLabels = {"-5", "CLR", "+15", "+30", "+50", "+100"}
+    for i, button in ipairs(BET_BUTTONS) do
         local row = i <= 3 and 3 or 4
-        local col = i <= 3 and i or i - 3
+        local col = ((i - 1) % 3) + 1
         local left = (col - 1) * third + 1
         local right = col == 3 and screenW or col * third
-        local labels = screenW >= 12 and {"-50", "+50", "+100", "+500", "+1k"} or {"-", "50", "100", "500", "1k"}
-        local background = BET_ADJUSTMENTS[i] < 0 and colors.red or colors.green
-        fillButton(left, row, right, row, labels[i], background)
+        local background = button.reset and colors.gray or
+            ((button.amount or 0) < 0 and colors.red or (button.amount or 0) >= 50 and colors.orange or colors.green)
+        fillButton(left, row, right, row, compactLabels[i], background)
     end
-    fillButton(third * 2 + 1, 4, screenW, 4, "GO", colors.blue)
 end
 
 local function drawSpinningCompact()
@@ -224,12 +231,14 @@ local function drawGraphicMachine()
         paintutils.drawImage(sprites[finalSymbols[reel].name], reelX[reel], reelImageY[reel])
     end
     local betY = screenH - 5
-    local cell = math.floor(screenW / #BET_ADJUSTMENTS)
-    for i, adjustment in ipairs(BET_ADJUSTMENTS) do
+    local cell = math.floor(screenW / #BET_BUTTONS)
+    for i, button in ipairs(BET_BUTTONS) do
         local x1 = (i - 1) * cell + 1
-        local x2 = i == #BET_ADJUSTMENTS and screenW or i * cell
-        local background = adjustment < 0 and colors.red or (adjustment >= 500 and colors.orange or colors.green)
-        fillButton(x1, betY, x2, betY + 1, BET_LABELS[i], background)
+        local x2 = i == #BET_BUTTONS and screenW or i * cell
+        local amount = button.amount or 0
+        local background = button.reset and colors.gray or
+            (amount < 0 and colors.red or (amount >= 100 and colors.orange or colors.green))
+        fillButton(x1, betY, x2, betY + 1, button.label, background)
     end
     fillButton(math.floor((screenW - 14) / 2) + 1, screenH - 1, math.floor((screenW + 14) / 2), screenH,
         "SPIN  $" .. bet, colors.blue)
@@ -283,22 +292,29 @@ end
 local function affordableBetLimit()
     local limit = MAX_BET
     if balance ~= nil then
-        limit = math.min(limit, math.max(BASE_BET, math.floor(balance)))
+        local affordable = math.floor(balance / BASE_BET) * BASE_BET
+        limit = math.min(limit, math.max(BASE_BET, affordable))
     end
     return limit
 end
 
 local function adjustBet(index)
-    local adjustment = BET_ADJUSTMENTS[index]
+    local button = BET_BUTTONS[index]
     local limit = affordableBetLimit()
-    bet = math.min(bet, limit)
-    if adjustment < 0 then
-        bet = math.max(BASE_BET, bet + adjustment)
+    if button.reset then
+        bet = BASE_BET
+        status = "Bet cleared to $" .. BASE_BET
     else
-        bet = math.min(bet + adjustment, limit)
+        local amount = button.amount
+        bet = math.min(bet, limit)
+        if amount < 0 then
+            bet = math.max(BASE_BET, bet + amount)
+        else
+            bet = math.min(bet + amount, limit)
+        end
+        status = (amount < 0 and "Bet decreased by $" or "Bet increased by $") ..
+            math.abs(amount) .. " to $" .. bet
     end
-    status = (adjustment < 0 and "Bet decreased by $" or "Bet increased by $") ..
-        math.abs(adjustment) .. " to $" .. bet
 end
 
 local function matchingPrize()
@@ -436,19 +452,19 @@ local function touchLoop()
                 if graphicMode then handleGraphicPinTouch(x, y) else handleCompactPinTouch(x, y) end
             elseif graphicMode then
                 if y == screenH - 5 or y == screenH - 4 then
-                    local index = math.min(#BET_ADJUSTMENTS, math.floor((x - 1) * #BET_ADJUSTMENTS / screenW) + 1)
+                    local cell = math.floor(screenW / #BET_BUTTONS)
+                    local index = math.min(#BET_BUTTONS, math.floor((x - 1) / cell) + 1)
                     adjustBet(index)
                 elseif y >= screenH - 1 then
                     spin()
                 end
-            elseif y == 3 then
-                local col = math.min(3, math.floor((x - 1) * 3 / screenW) + 1)
-                adjustBet(col)
-            elseif y == 4 then
-                local col = math.min(3, math.floor((x - 1) * 3 / screenW) + 1)
-                if col == 1 then adjustBet(4)
-                elseif col == 2 then adjustBet(5)
-                else spin() end
+            elseif y == 2 and x >= screenW - 2 then
+                spin()
+            elseif y == 3 or y == 4 then
+                local third = math.floor(screenW / 3)
+                local col = math.min(3, math.floor((x - 1) / third) + 1)
+                local index = (y - 3) * 3 + col
+                adjustBet(index)
             end
             draw()
         end
