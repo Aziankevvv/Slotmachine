@@ -1,15 +1,15 @@
--- Slot machine for the Mavric Pastebin bank server (ComputerCraft / CC:Tweaked).
--- Put this on a separate computer with a monitor, modem, and disk drive.
+-- Floppy slot machine for the Mavric bank server (ComputerCraft / CC:Tweaked).
+-- Install this as a separate program on the casino computer.
 
 local BANK_SERVER_ID = 6829    -- Computer ID running the bank server.
 local ATM_NAME = "slot-machine"
 local PROTOCOL = "banking"
 local COIN_AMOUNT, COIN_RATIO, COIN_NAME = 0, 1, "Floppy Dollar"
-local symbols = {"7", "DIA", "EMR", "CHERRY", "BELL", "STAR"}
+local symbols = {"7", "DIA", "BANANA", "CHERRY", "BELL", "STAR"}
 local bet, betBuffer = 1, ""
 local inputMode = "pin"
 
--- Monitor and drive can be local or exposed through a wired modem network.
+-- The monitor and disk drive may be local or exposed through a wired modem network.
 local monitorName, driveNames, modemSides
 driveNames = {}
 modemSides = {}
@@ -29,19 +29,23 @@ for _, side in ipairs(rs.getSides()) do
 end
 local monitor = monitorName and peripheral.wrap(monitorName)
 
-if not monitor then error("Kein Monitor gefunden (auch nicht im Wired-Modem-Netzwerk).") end
-if #driveNames == 0 then error("Kein Diskettenlaufwerk gefunden (auch nicht im Wired-Modem-Netzwerk).") end
-if #modemSides == 0 then error("Kein lokales Modem gefunden.") end
-if BANK_SERVER_ID == 0 then error("BANK_SERVER_ID oben im Script auf die ID des Bankservers setzen.") end
+if not monitor then error("No monitor found (including the wired modem network).") end
+if #driveNames == 0 then error("No disk drive found (including the wired modem network).") end
+if #modemSides == 0 then error("No local modem found.") end
+if BANK_SERVER_ID == 0 then error("Set BANK_SERVER_ID to the bank server computer ID.") end
 
 for _, side in ipairs(modemSides) do rednet.open(side) end
 monitor.setTextScale(0.5)
 local width, height = monitor.getSize()
-local cardId, pin, message = nil, "", "Diskette einlegen"
+local cardId, pin, message = nil, "", "Insert a floppy disk"
 local balanceValue
 local result = {"?", "?", "?"}
 local reelOffset = {0, 0, 0}
+local compactReels = {{"7", "7", "7"}, {"DIA", "DIA", "DIA"}, {"BANANA", "BANANA", "BANANA"}}
+local page = "home"
 local busy = false
+local compact
+local compactNotice
 
 local function center(y, text, color)
     monitor.setTextColor(color or colors.white)
@@ -66,17 +70,19 @@ local function button(x1, y1, x2, y2, label, bg, fg)
 end
 
 local iconPattern = {
-    ["7"] = {"11111", "00001", "00010", "00100", "00100"},
-    DIA = {"00100", "01110", "11111", "01110", "00100"},
-    EMR = {"00100", "01110", "11111", "01110", "00100"},
-    CHERRY = {"01010", "11111", "11111", "01110", "00100"},
-    BELL = {"00100", "01110", "01110", "01110", "11111"},
-    STAR = {"00100", "10101", "01110", "11111", "01010"}
+    ["7"] = {".YYYYYY", ".....YY", "....YY.", "...YY..", "..YY...", ".YY....", ".YY...."},
+    DIA = {"...CCC.", "..CTC..", ".CCTGC.", "CCTGGC.", ".CCGCC.", "..CCC..", "...C..."},
+    BANANA = {"....YY.", "...YYYO", "..YYOYO", ".YYOYO.", "..YYO..", "...Y...", "...Y..."},
+    CHERRY = {"...LL..", "..LL...", ".RR.RR.", "RRRRRRR", "RRRWRRR", ".RRRRR.", "..RRR.."},
+    BELL = {"...YYY.", "..YWWY.", "..YYYY.", ".YYYYY.", ".YYYYY.", ".YYYYY.", "YYYYYYY"},
+    STAR = {"...Y...", "..YMY..", "YYYYYYY", ".YMWY..", ".Y...Y.", "Y.....Y", "......."}
 }
-local iconColor = {
-    ["7"] = colors.yellow, DIA = colors.cyan, EMR = colors.lime,
-    CHERRY = colors.red, BELL = colors.orange, STAR = colors.magenta
+local iconPalette = {
+    Y = colors.yellow, W = colors.white, C = colors.cyan, T = colors.lightBlue,
+    G = colors.green, L = colors.lime, D = colors.green, R = colors.red,
+    O = colors.orange, M = colors.magenta
 }
+local shortSymbol = { ["7"] = "7", DIA = "D", BANANA = "A", CHERRY = "C", BELL = "B", STAR = "*" }
 
 local function drawReels()
     local cellW = math.max(3, math.floor((width - 4) / 3))
@@ -85,22 +91,22 @@ local function drawReels()
     local startX = math.max(1, math.floor((width - total) / 2) + 1)
     for reel = 1, 3 do
         local x1 = startX + (reel - 1) * (cellW + gap)
-        for y = 3, 7 do
+        for y = 3, 9 do
             monitor.setCursorPos(x1, y)
             monitor.setBackgroundColor(colors.gray)
             monitor.setTextColor(colors.white)
             monitor.write(string.rep(" ", cellW))
         end
         local pattern = iconPattern[result[reel]] or iconPattern.STAR
-        local color = iconColor[result[reel]] or colors.white
-        local iconX = x1 + math.floor((cellW - 5) / 2)
+        local iconX = x1 + math.floor((cellW - 7) / 2)
         local iconY = 3 + reelOffset[reel]
-        for py = 1, 5 do
+        for py = 1, 7 do
             local y = iconY + py - 1
-            if y >= 3 and y <= 7 then
-                for px = 1, 5 do
+            if y >= 3 and y <= 9 then
+                for px = 1, 7 do
                     monitor.setCursorPos(iconX + px - 1, y)
-                    monitor.setBackgroundColor(pattern[py]:sub(px, px) == "1" and color or colors.gray)
+                    local pixel = pattern[py]:sub(px, px)
+                    monitor.setBackgroundColor(iconPalette[pixel] or colors.gray)
                     monitor.write(" ")
                 end
             end
@@ -113,22 +119,51 @@ local function draw()
     monitor.setBackgroundColor(colors.black)
     monitor.setTextColor(colors.white)
     monitor.clear()
-    center(1, "FLOPPY SLOTS", colors.yellow)
-    center(2, "Guthaben: $" .. (balanceValue and tostring(balanceValue) or "---"), colors.lightBlue)
-    drawReels()
-    center(8, "Ergebnis: " .. result[1] .. " / " .. result[2] .. " / " .. result[3], colors.yellow)
-    center(9, "Einsatz: $" .. bet .. " (tippen) | 7 x10 DIA x5 EMR x3", colors.white)
-    center(10, message, colors.orange)
-    if cardId then
-        center(11, "Karte " .. tostring(cardId) .. "  PIN " .. string.rep("*", #pin) ..
-            (inputMode == "bet" and "  Einsatz " .. betBuffer or ""), colors.cyan)
+    compact = width < 27 or height < 19
+    if compact then
+        monitor.setBackgroundColor(colors.black)
+        monitor.setTextColor(colors.white)
+        monitor.clear()
+        if page == "pin" or page == "bet" then
+            local shown = page == "pin" and string.rep("*", #pin) or betBuffer
+            monitor.setCursorPos(1, 1)
+            monitor.setTextColor(colors.yellow)
+            monitor.write("C" .. shown:sub(1, math.max(0, width - 2)) .. "O")
+            center(2, "1 2 3", colors.white)
+            center(3, "4 5 6", colors.white)
+            center(4, "7 8 9", colors.white)
+        elseif page == "spin" then
+            center(1, "B$" .. tostring(balanceValue or "---"), colors.lightBlue)
+            for row = 1, 3 do
+                local line = (shortSymbol[compactReels[1][row]] or "?") .. " " ..
+                    (shortSymbol[compactReels[2][row]] or "?") .. " " ..
+                    (shortSymbol[compactReels[3][row]] or "?")
+                center(row + 1, line, row == 2 and colors.yellow or colors.gray)
+            end
+        else
+            center(1, cardId and ("B$" .. tostring(balanceValue or "---")) or "NO DISK", colors.lightBlue)
+            center(2, (shortSymbol[result[1]] or "?") .. " " .. (shortSymbol[result[2]] or "?") .. " " .. (shortSymbol[result[3]] or "?"), colors.yellow)
+            center(3, compactNotice or ("BET $" .. bet), compactNotice and colors.orange or colors.white)
+            center(4, "P B GO", colors.lime)
+        end
+        monitor.setBackgroundColor(colors.black)
+        return
     end
+
+    center(1, "FLOPPY SLOT MACHINE", colors.yellow)
+    center(2, "Balance: $" .. (balanceValue and tostring(balanceValue) or "---") ..
+        (cardId and (" | Card " .. tostring(cardId)) or " | Insert floppy"), colors.lightBlue)
+    drawReels()
+    center(10, "Result: " .. result[1] .. " / " .. result[2] .. " / " .. result[3], colors.yellow)
+    center(11, "Bet $" .. bet .. " | 7 x10 D x5 A x3 other x2", colors.white)
+    center(12, message, colors.orange)
+    if cardId then center(13, "PIN: " .. string.rep("*", #pin) .. (inputMode == "bet" and " | Bet: " .. betBuffer or ""), colors.cyan) end
 
     local cellW = math.max(3, math.floor((width - 4) / 3))
     local gap = 1
     local total = cellW * 3 + gap * 2
     local startX = math.max(1, math.floor((width - total) / 2) + 1)
-    local y1 = math.max(12, height - 7)
+    local y1 = math.max(14, height - 5)
     local labels = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "OK"}
     for i, label in ipairs(labels) do
         local row, col = math.floor((i - 1) / 3), (i - 1) % 3
@@ -152,8 +187,12 @@ local function scanDrives()
 
     if foundId ~= cardId then
         cardId, pin, balanceValue = foundId, "", nil
-        if cardId then message = "Diskette erkannt - PIN eingeben"
-        else message = "Diskette entnommen" end
+        if cardId then
+            message, page = "Floppy detected - enter your PIN", "pin"
+        else
+            message, page = "Floppy removed", "home"
+        end
+        compactNotice = nil
         draw()
     end
 end
@@ -163,7 +202,7 @@ local function queryBalance()
         {"bal", cardId, ATM_NAME, pin, COIN_AMOUNT, COIN_RATIO, COIN_NAME}, PROTOCOL)
     local sender, response = rednet.receive(PROTOCOL, 5)
     if sender ~= BANK_SERVER_ID or type(response) ~= "table" or response[1] ~= "balR" then
-        return false, "Keine gueltige Antwort vom Bankserver"
+        return false, "No valid reply from bank server"
     end
     return response[2] == true, tostring(response[3])
 end
@@ -173,10 +212,10 @@ local function request(kind, amount)
         {kind, cardId, amount, ATM_NAME, pin, COIN_AMOUNT, COIN_RATIO, COIN_NAME}, PROTOCOL)
     local sender, response = rednet.receive(PROTOCOL, 5)
     if sender ~= BANK_SERVER_ID or type(response) ~= "table" then
-        return false, "Keine Antwort vom Bankserver"
+        return false, "No reply from bank server"
     end
     local expected = kind == "wit" and "witR" or "depR"
-    if response[1] ~= expected then return false, "Ungueltige Antwort vom Bankserver" end
+    if response[1] ~= expected then return false, "Invalid reply from bank server" end
     return response[2] == true, tostring(response[3])
 end
 
@@ -184,40 +223,50 @@ local function payout(a, b, c)
     if a ~= b or b ~= c then return 0 end
     if a == "7" then return bet * 10 end
     if a == "DIA" then return bet * 5 end
-    if a == "EMR" then return bet * 3 end
+    if a == "BANANA" then return bet * 3 end
     return bet * 2
 end
 
 local function spin()
     if busy then return end
-    if not cardId then message = "Erst Diskette einlegen"; draw(); return end
-    if inputMode == "bet" then message = "Einsatz zuerst mit OK bestaetigen"; draw(); return end
-    if #pin ~= 5 then message = "Bitte zuerst 5-stellige PIN eingeben"; draw(); return end
-    if not tonumber(bet) or bet < 1 or bet ~= math.floor(bet) then message = "Einsatz muss mindestens $1 sein"; draw(); return end
-    busy, message = true, "Einsatz wird gebucht..."
+    if not cardId then message = "Insert a floppy disk first"; draw(); return end
+    if inputMode == "bet" then message = "Confirm the bet first"; draw(); return end
+    if #pin ~= 5 then message = "Enter your 5-digit PIN first"; draw(); return end
+    if not tonumber(bet) or bet < 1 or bet ~= math.floor(bet) then message = "Bet must be at least $1"; draw(); return end
+    busy, message, page = true, "Charging your bet...", "spin"
     draw()
     local ok, response = request("wit", bet)
     if not ok then
-        busy, message = false, "Abbuchung fehlgeschlagen: " .. response
+        busy, message, page = false, "Bet failed: " .. response, "home"
+        compactNotice = "BET FAILED"
         draw()
         return
     end
     balanceValue = tonumber(response)
 
-    message = "Walzen drehen..."
+    message = "Spinning..."
     local targets = {symbols[math.random(#symbols)], symbols[math.random(#symbols)], symbols[math.random(#symbols)]}
-    local stopAt, stopped, steps = {18, 27, 36}, {false, false, false}, {0, 0, 0}
-    for frame = 1, 36 do
+    local stopAt, stopped, steps = {20, 30, 40}, {false, false, false}, {0, 0, 0}
+    for reel = 1, 3 do
+        compactReels[reel] = {symbols[math.random(#symbols)], result[reel], symbols[math.random(#symbols)]}
+    end
+    for frame = 1, 40 do
         for reel = 1, 3 do
             if not stopped[reel] then
                 local remaining = stopAt[reel] - frame
                 local interval = remaining > 7 and 1 or (remaining > 3 and 2 or 3)
                 if frame >= stopAt[reel] then
                     result[reel], reelOffset[reel], stopped[reel] = targets[reel], 0, true
+                    compactReels[reel][2] = targets[reel]
+                    compactReels[reel][1] = symbols[math.random(#symbols)]
+                    compactReels[reel][3] = symbols[math.random(#symbols)]
                 elseif frame % interval == 0 then
                     steps[reel] = steps[reel] + 1
-                    reelOffset[reel] = ((steps[reel] - 1) % 9) - 4
+                    reelOffset[reel] = ((steps[reel] - 1) % 13) - 6
                     result[reel] = symbols[math.random(#symbols)]
+                    compactReels[reel][3] = compactReels[reel][2]
+                    compactReels[reel][2] = compactReels[reel][1]
+                    compactReels[reel][1] = symbols[math.random(#symbols)]
                 end
             end
         end
@@ -229,12 +278,17 @@ local function spin()
         local paid, detail = request("dep", win)
         if paid then
             balanceValue = tonumber(detail)
-            message = "GEWONNEN! $" .. win .. " gutgeschrieben"
-        else message = "Gewinn $" .. win .. "! Auszahlung fehlgeschlagen: " .. detail end
+            message = "WIN! $" .. win .. " credited"
+            compactNotice = "WIN $" .. win
+        else
+            message = "Win $" .. win .. "! Payout failed: " .. detail
+            compactNotice = "PAYOUT FAIL"
+        end
     else
-        message = "Kein Gewinn. Nochmal?"
+        message = "No win - try again"
+        compactNotice = "NO WIN"
     end
-    busy = false
+    busy, page = false, "home"
     draw()
 end
 
@@ -243,7 +297,7 @@ local function hitButton(x, y)
     local gap = 1
     local total = cellW * 3 + gap * 2
     local startX = math.max(1, math.floor((width - total) / 2) + 1)
-    local y1 = math.max(12, height - 7)
+    local y1 = math.max(14, height - 5)
     for i = 1, 12 do
         local row, col = math.floor((i - 1) / 3), (i - 1) % 3
         local x1 = startX + col * (cellW + gap)
@@ -257,22 +311,22 @@ local function hitButton(x, y)
                     local newBet = tonumber(betBuffer)
                     if newBet and newBet >= 1 and newBet == math.floor(newBet) then
                         bet = newBet
-                        message = "Einsatz auf $" .. bet .. " gesetzt"
+                        message = "Bet set to $" .. bet
                     else
-                        message = "Einsatz muss eine ganze Zahl ab $1 sein"
+                        message = "Bet must be a whole amount above $0"
                     end
                     inputMode, betBuffer = "pin", ""
                 elseif #pin == 5 then
                     local ok, detail = queryBalance()
                     if ok then
                         balanceValue = tonumber(detail)
-                        message = "PIN korrekt - Kontostand geladen"
+                        message = "PIN accepted - balance loaded"
                     else
                         balanceValue = nil
-                        message = "PIN/Bankserver Fehler: " .. detail
+                        message = "PIN or bank server error: " .. detail
                     end
                 else
-                    message = "PIN muss genau 5 Ziffern haben"
+                    message = "PIN must be exactly 5 digits"
                 end
             elseif inputMode == "bet" and #betBuffer < 9 then
                 betBuffer = betBuffer .. label
@@ -282,11 +336,54 @@ local function hitButton(x, y)
             return true
         end
     end
-    if y == height and x >= math.floor((width - 12) / 2) and x <= math.floor((width - 12) / 2) + 11 then
+    if y >= height - 1 and x >= math.floor((width - 12) / 2) and x <= math.floor((width - 12) / 2) + 11 then
         spin()
         return true
     end
     return false
+end
+
+local function compactInputTouch(x, y)
+    local isPin = page == "pin"
+    if y == 1 then
+        if x <= 1 then
+            if isPin then pin = "" else betBuffer = "" end
+        elseif x >= width then
+            if isPin then
+                if #pin == 5 then
+                    local ok, detail = queryBalance()
+                    if ok then
+                        balanceValue = tonumber(detail)
+                        message, page, compactNotice = "PIN accepted - balance loaded", "home", nil
+                    else
+                        balanceValue, message = nil, "PIN or bank server error: " .. detail
+                    end
+                else
+                    message = "PIN must be exactly 5 digits"
+                end
+            else
+                local newBet = tonumber(betBuffer)
+                if newBet and newBet >= 1 and newBet == math.floor(newBet) then
+                    bet, page, compactNotice = newBet, "home", nil
+                    message = "Bet set to $" .. bet
+                else
+                    message = "Bet must be a whole amount above $0"
+                end
+            end
+        elseif isPin and #pin < 5 then
+            pin = pin .. "0"
+        elseif not isPin and #betBuffer < 5 then
+            betBuffer = betBuffer .. "0"
+        end
+        return
+    end
+
+    if y >= 2 and y <= 4 then
+        local column = math.min(3, math.floor((x - 1) * 3 / width) + 1)
+        local digit = (y - 2) * 3 + column
+        if isPin and #pin < 5 then pin = pin .. tostring(digit)
+        elseif not isPin and #betBuffer < 5 then betBuffer = betBuffer .. tostring(digit) end
+    end
 end
 
 local function diskWatcher()
@@ -301,13 +398,27 @@ local function touchLoop()
     while true do
         local event, side, x, y = os.pullEvent()
         if event == "monitor_touch" and side == monitorName and not busy then
-            if y == 9 then
-                inputMode, betBuffer = "bet", ""
-                message = "Einsatz-Ziffern tippen, dann OK"
+            if compact then
+                if page == "pin" or page == "bet" then
+                    compactInputTouch(x, y)
+                elseif y == 4 then
+                    local third = math.floor(width / 3)
+                    if x <= third then
+                        if cardId then page, pin = "pin", "" else message = "Insert a floppy disk first" end
+                    elseif x <= third * 2 then
+                        page, betBuffer, compactNotice = "bet", "", nil
+                    else
+                        compactNotice = nil
+                        spin()
+                    end
+                end
             elseif y == 11 then
+                inputMode, betBuffer, compactNotice = "bet", "", nil
+                message = "Enter bet, then tap OK"
+            elseif y == 13 then
                 inputMode = "pin"
-                message = "PIN-Ziffern tippen, dann OK"
-            elseif y == height and x >= math.floor((width - 12) / 2) then
+                message = "Enter PIN, then tap OK"
+            elseif y >= height - 1 and x >= math.floor((width - 12) / 2) then
                 spin()
             else
                 hitButton(x, y)
