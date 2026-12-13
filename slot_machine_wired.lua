@@ -21,12 +21,12 @@ local MAX_BET = math.floor(9007199254740991 / BASE_BET) * BASE_BET
 local bet = BASE_BET
 
 local SYMBOLS = {
-    {name = "diamond", file = "diamond.nfp", weight = 5, payout = 10, short = "D"},
-    {name = "dollar", file = "dollar.nfp", weight = 10, payout = 8, short = "$"},
-    {name = "seven", file = "7.nfp", weight = 15, payout = 6, short = "7"},
-    {name = "bell", file = "bell.nfp", weight = 20, payout = 4, short = "B"},
-    {name = "orange", file = "orange.nfp", weight = 40, payout = 2, short = "O"},
-    {name = "none", file = "none.nfp", weight = 10, payout = 0, short = "-"}
+    {name = "diamond", file = "diamond.nfp", weight = 4, winWeight = 8, payout = 10, short = "D"},
+    {name = "dollar", file = "dollar.nfp", weight = 7, winWeight = 14, payout = 8, short = "$"},
+    {name = "seven", file = "7.nfp", weight = 10, winWeight = 20, payout = 6, short = "7"},
+    {name = "bell", file = "bell.nfp", weight = 19, winWeight = 38, payout = 4, short = "B"},
+    {name = "orange", file = "orange.nfp", weight = 20, winWeight = 40, payout = 2, short = "O"},
+    {name = "none", file = "none.nfp", weight = 12, payout = 0, short = "-"}
 }
 
 local function peripheralHasType(name, wanted)
@@ -129,7 +129,12 @@ local function prettyBalance()
 end
 
 local function randomSymbol()
-    local roll = math.random(100)
+    local totalWeight = 0
+    for _, symbol in ipairs(SYMBOLS) do
+        totalWeight = totalWeight + symbol.weight
+    end
+
+    local roll = math.random(totalWeight)
     local running = 0
     for _, symbol in ipairs(SYMBOLS) do
         running = running + symbol.weight
@@ -141,16 +146,16 @@ end
 local function randomWinningSymbol()
     local totalWeight = 0
     for _, symbol in ipairs(SYMBOLS) do
-        if symbol.payout > 0 then
-            totalWeight = totalWeight + symbol.weight * symbol.weight * symbol.weight
+        if symbol.winWeight then
+            totalWeight = totalWeight + symbol.winWeight
         end
     end
 
     local roll = math.random(totalWeight)
     local running = 0
     for _, symbol in ipairs(SYMBOLS) do
-        if symbol.payout > 0 then
-            running = running + symbol.weight * symbol.weight * symbol.weight
+        if symbol.winWeight then
+            running = running + symbol.winWeight
             if roll <= running then return symbol end
         end
     end
