@@ -4,6 +4,7 @@
 local BANK_SERVER_ID = 6829
 local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
+local EXIT_PASSWORD = "Filipp"
 
 local BASE_BET = 5
 local BET_BUTTONS = {
@@ -83,6 +84,7 @@ end
 local cardId, pin, balance = nil, "", nil
 local page, status = "home", "Insert your floppy account card"
 local busy = false
+local passwordPromptActive, exitAuthorized, ctrlHeld = false, false, false
 local reelWindows = {
     {SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]},
     {SYMBOLS[4], SYMBOLS[5], SYMBOLS[6]},
@@ -256,6 +258,48 @@ local function draw()
         drawSpinningCompact()
     else
         drawHomeCompact()
+    end
+end
+
+local function drawExitPasswordPrompt(inputLength, message)
+    paintutils.drawFilledBox(1, 1, screenW, screenH, colors.black)
+    if screenH >= 10 then
+        centered(2, "SLOT MACHINE LOCKED", colors.orange)
+        centered(6, "Enter exit password", colors.white)
+        centered(8, string.rep("*", inputLength), colors.yellow)
+        centered(10, message or "ENTER to confirm", colors.lightGray)
+    else
+        centered(1, "LOCKED", colors.orange)
+        centered(2, string.rep("*", inputLength), colors.yellow)
+        centered(3, message or "ENTER = OK", colors.lightGray)
+    end
+end
+
+local function requestExitPassword()
+    passwordPromptActive = true
+    local input = ""
+    drawExitPasswordPrompt(0)
+    while true do
+        local event, value = os.pullEventRaw()
+        if event == "char" then
+            input = input .. value
+        elseif event == "key" and value == keys.backspace then
+            input = input:sub(1, -2)
+        elseif event == "key" and value == keys.enter then
+            if input == EXIT_PASSWORD then
+                exitAuthorized = true
+                passwordPromptActive = false
+                paintutils.drawFilledBox(1, 1, screenW, screenH, colors.black)
+                centered(math.max(1, math.floor(screenH / 2)), "Machine unlocked", colors.lime)
+                term.redirect(previousTerm)
+                return true
+            end
+            passwordPromptActive = false
+            status = "Exit denied - incorrect password"
+            draw()
+            return false
+        end
+        drawExitPasswordPrompt(#input)
     end
 end
 
@@ -447,7 +491,13 @@ local function touchLoop()
     draw()
     while true do
         local event, side, x, y = os.pullEvent()
-        if event == "monitor_touch" and side == monitorName and not busy then
+        if event == "key" and (side == keys.leftCtrl or side == keys.rightCtrl) then
+            ctrlHeld = true
+        elseif event == "key_up" and (side == keys.leftCtrl or side == keys.rightCtrl) then
+            ctrlHeld = false
+        elseif event == "key" and ctrlHeld and side == keys.r then
+            if requestExitPassword() then return end
+        elseif event == "monitor_touch" and side == monitorName and not busy then
             if page == "pin" then
                 if graphicMode then handleGraphicPinTouch(x, y) else handleCompactPinTouch(x, y) end
             elseif graphicMode then
@@ -484,7 +534,7 @@ local function diskWatcher()
                 else
                     page, status = "home", "Insert your floppy account card"
                 end
-                draw()
+                if not passwordPromptActive then draw() end
             end
         end
         sleep(0.25)
@@ -493,9 +543,21 @@ end
 
 local function animationLoop()
     while true do
-        if graphicMode and not busy then draw() end
+        if graphicMode and not busy and not passwordPromptActive then draw() end
         sleep(0.25)
     end
 end
 
-parallel.waitForAny(diskWatcher, touchLoop, animationLoop)
+while not exitAuthorized do
+    local ok, err = pcall(function()
+        parallel.waitForAny(diskWatcher, touchLoop, animationLoop)
+    end)
+    if exitAuthorized then break end
+    if not ok then
+        if tostring(err):lower():find("terminated", 1, true) then
+            requestExitPassword()
+        else
+            error(err, 0)
+        end
+    end
+end
