@@ -6,10 +6,10 @@ local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
 
 local BASE_BET = 5
-local BET_MULTIPLIERS = {1, 3, 5, 10, 25}
+local BET_ADJUSTMENTS = {-50, 50, 100, 500, 1000}
+local BET_LABELS = {"-$50", "+$50", "+$100", "+$500", "+$1000"}
 local MAX_BET = 9007199254740991
-local selectedMultiplier = 1
-local bet = BASE_BET * selectedMultiplier
+local bet = BASE_BET
 
 local SYMBOLS = {
     {name = "diamond", file = "diamond.nfp", weight = 5, payout = 10, short = "D"},
@@ -84,6 +84,7 @@ local reelWindows = {
 }
 local finalSymbols = {SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]}
 local reelImageY = {5, 5, 5}
+local backgroundFrame = 0
 
 local function centered(y, text, foreground)
     if y < 1 or y > screenH then return end
@@ -124,6 +125,24 @@ local function randomSymbol()
     return SYMBOLS[#SYMBOLS]
 end
 
+local function drawCasinoBackground()
+    backgroundFrame = backgroundFrame + 1
+    paintutils.drawFilledBox(1, 1, screenW, screenH, colors.black)
+    local starColors = {colors.purple, colors.magenta, colors.cyan, colors.orange, colors.yellow}
+    local starCount = math.min(60, math.floor(screenW * screenH / 18))
+    for i = 1, starCount do
+        local speed = 1 + (i % 3)
+        local x = ((i * 13 + backgroundFrame * speed) % screenW) + 1
+        local y = ((i * 7 + math.floor(backgroundFrame * speed / 4)) % screenH) + 1
+        term.setTextColor(starColors[(i + math.floor(backgroundFrame / 4)) % #starColors + 1])
+        term.setBackgroundColor(colors.black)
+        term.setCursorPos(x, y)
+        term.write(i % 7 == 0 and "*" or ".")
+    end
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.white)
+end
+
 local function drawPinPadCompact()
     term.setBackgroundColor(colors.black)
     term.clear()
@@ -145,9 +164,9 @@ local function drawHomeCompact()
         local col = i <= 3 and i or i - 3
         local left = (col - 1) * third + 1
         local right = col == 3 and screenW or col * third
-        local label = (i <= 3 and screenW >= 7) and ("x" .. BET_MULTIPLIERS[i]) or tostring(BET_MULTIPLIERS[i])
-        local selected = selectedMultiplier == BET_MULTIPLIERS[i]
-        fillButton(left, row, right, row, label, selected and colors.green or colors.gray)
+        local labels = screenW >= 12 and {"-50", "+50", "+100", "+500", "+1k"} or {"-", "50", "100", "500", "1k"}
+        local background = BET_ADJUSTMENTS[i] < 0 and colors.red or colors.green
+        fillButton(left, row, right, row, labels[i], background)
     end
     fillButton(third * 2 + 1, 4, screenW, 4, "GO", colors.blue)
 end
@@ -164,7 +183,7 @@ local function drawSpinningCompact()
 end
 
 local function drawPinPadGraphic()
-    paintutils.drawFilledBox(1, 1, screenW, screenH, colors.green)
+    drawCasinoBackground()
     centered(1, "FLOPPY SLOT MACHINE", colors.yellow)
     centered(2, "Card " .. tostring(cardId) .. "   PIN " .. string.rep("*", #pin), colors.white)
     centered(3, status, colors.lightGray)
@@ -183,7 +202,7 @@ local function drawPinPadGraphic()
 end
 
 local function drawGraphicMachine()
-    paintutils.drawFilledBox(1, 1, screenW, screenH, colors.green)
+    drawCasinoBackground()
     centered(1, "FLOPPY SLOT MACHINE   BALANCE $" .. prettyBalance(), colors.yellow)
     centered(2, status, colors.white)
 
@@ -197,21 +216,20 @@ local function drawGraphicMachine()
     for reel = 1, 3 do
         local panelLeft = (reel - 1) * cellW + 1
         local panelRight = reel == 3 and screenW or reel * cellW
-        paintutils.drawFilledBox(panelLeft, reelTop, panelRight, reelBottom, colors.lightGray)
+        paintutils.drawBox(panelLeft, reelTop, panelRight, reelBottom, colors.gray)
     end
     local paylineY = 8
-    paintutils.drawLine(1, paylineY, screenW, paylineY, colors.gray)
+    paintutils.drawLine(1, paylineY, screenW, paylineY, colors.orange)
     for reel = 1, 3 do
         paintutils.drawImage(sprites[finalSymbols[reel].name], reelX[reel], reelImageY[reel])
     end
     local betY = screenH - 5
-    local cell = math.floor(screenW / #BET_MULTIPLIERS)
-    local labels = {"x1", "x3", "x5", "x10", "x25"}
-    for i, multiplier in ipairs(BET_MULTIPLIERS) do
+    local cell = math.floor(screenW / #BET_ADJUSTMENTS)
+    for i, adjustment in ipairs(BET_ADJUSTMENTS) do
         local x1 = (i - 1) * cell + 1
-        local x2 = i == #BET_MULTIPLIERS and screenW or i * cell
-        fillButton(x1, betY, x2, betY + 1, labels[i],
-            selectedMultiplier == multiplier and colors.green or colors.gray)
+        local x2 = i == #BET_ADJUSTMENTS and screenW or i * cell
+        local background = adjustment < 0 and colors.red or (adjustment >= 500 and colors.orange or colors.green)
+        fillButton(x1, betY, x2, betY + 1, BET_LABELS[i], background)
     end
     fillButton(math.floor((screenW - 14) / 2) + 1, screenH - 1, math.floor((screenW + 14) / 2), screenH,
         "SPIN  $" .. bet, colors.blue)
@@ -270,17 +288,17 @@ local function affordableBetLimit()
     return limit
 end
 
-local function selectBet(index)
-    local multiplier = BET_MULTIPLIERS[index]
-    selectedMultiplier = multiplier
-    if multiplier == 1 then
-        bet = BASE_BET
-        status = "Bet reset to $" .. BASE_BET
-        return
+local function adjustBet(index)
+    local adjustment = BET_ADJUSTMENTS[index]
+    local limit = affordableBetLimit()
+    bet = math.min(bet, limit)
+    if adjustment < 0 then
+        bet = math.max(BASE_BET, bet + adjustment)
+    else
+        bet = math.min(bet + adjustment, limit)
     end
-
-    bet = math.min(bet * multiplier, affordableBetLimit())
-    status = "Bet multiplied by x" .. multiplier .. " to $" .. bet
+    status = (adjustment < 0 and "Bet decreased by $" or "Bet increased by $") ..
+        math.abs(adjustment) .. " to $" .. bet
 end
 
 local function matchingPrize()
@@ -418,18 +436,18 @@ local function touchLoop()
                 if graphicMode then handleGraphicPinTouch(x, y) else handleCompactPinTouch(x, y) end
             elseif graphicMode then
                 if y == screenH - 5 or y == screenH - 4 then
-                    local index = math.min(#BET_MULTIPLIERS, math.floor((x - 1) * #BET_MULTIPLIERS / screenW) + 1)
-                    selectBet(index)
+                    local index = math.min(#BET_ADJUSTMENTS, math.floor((x - 1) * #BET_ADJUSTMENTS / screenW) + 1)
+                    adjustBet(index)
                 elseif y >= screenH - 1 then
                     spin()
                 end
             elseif y == 3 then
                 local col = math.min(3, math.floor((x - 1) * 3 / screenW) + 1)
-                selectBet(col)
+                adjustBet(col)
             elseif y == 4 then
                 local col = math.min(3, math.floor((x - 1) * 3 / screenW) + 1)
-                if col == 1 then selectBet(4)
-                elseif col == 2 then selectBet(5)
+                if col == 1 then adjustBet(4)
+                elseif col == 2 then adjustBet(5)
                 else spin() end
             end
             draw()
@@ -457,4 +475,11 @@ local function diskWatcher()
     end
 end
 
-parallel.waitForAny(diskWatcher, touchLoop)
+local function animationLoop()
+    while true do
+        if graphicMode and not busy then draw() end
+        sleep(0.25)
+    end
+end
+
+parallel.waitForAny(diskWatcher, touchLoop, animationLoop)
