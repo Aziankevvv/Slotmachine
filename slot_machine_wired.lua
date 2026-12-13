@@ -197,7 +197,7 @@ end
 
 local WIN_SOUNDS = {
     orange = {instrument = "harp", pitches = {10, 14, 17}, gap = 0.14},
-    bell = {instrument = "cow_bell", pitches = {17, 14, 17}, gap = 0.18},
+    bell = {instrument = "bell", pitches = {12, 16, 12}, gap = 0.24},
     seven = {instrument = "pling", pitches = {15, 18, 22, 24}, gap = 0.12},
     dollar = {instrument = "chime", pitches = {12, 19, 23}, gap = 0.16},
     diamond = {instrument = "bell", pitches = {18, 21, 24}, gap = 0.20, repeats = 3, repeatGap = 0.30}
