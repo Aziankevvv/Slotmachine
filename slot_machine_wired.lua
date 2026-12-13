@@ -6,7 +6,7 @@ local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
 local EXIT_PASSWORD = "Filipp"
 local SOUND_VOLUME = 3.0
-local WIN_CHANCE = 40
+local WIN_CHANCE = 34
 
 local BASE_BET = 5
 local BET_BUTTONS = {
