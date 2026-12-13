@@ -6,6 +6,7 @@ local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
 local EXIT_PASSWORD = "Filipp"
 local SOUND_VOLUME = 3.0
+local WIN_CHANCE = 20
 
 local BASE_BET = 5
 local BET_BUTTONS = {
@@ -135,6 +136,38 @@ local function randomSymbol()
         if roll <= running then return symbol end
     end
     return SYMBOLS[#SYMBOLS]
+end
+
+local function randomWinningSymbol()
+    local totalWeight = 0
+    for _, symbol in ipairs(SYMBOLS) do
+        if symbol.payout > 0 then
+            totalWeight = totalWeight + symbol.weight * symbol.weight * symbol.weight
+        end
+    end
+
+    local roll = math.random(totalWeight)
+    local running = 0
+    for _, symbol in ipairs(SYMBOLS) do
+        if symbol.payout > 0 then
+            running = running + symbol.weight * symbol.weight * symbol.weight
+            if roll <= running then return symbol end
+        end
+    end
+    return SYMBOLS[1]
+end
+
+local function chooseSpinResult()
+    if math.random(100) <= WIN_CHANCE then
+        local winner = randomWinningSymbol()
+        return {winner, winner, winner}
+    end
+
+    local result = {randomSymbol(), randomSymbol(), randomSymbol()}
+    if result[1].name ~= "none" and result[2].name == result[1].name and result[3].name == result[1].name then
+        repeat result[3] = randomSymbol() until result[3].name ~= result[1].name
+    end
+    return result
 end
 
 local function safePlayNote(instrument, volume, pitch)
@@ -435,6 +468,7 @@ local function spin()
     safePlayNote("pling", SOUND_VOLUME, 20)
     page, status = "spin", "Reels spinning..."
 
+    local spinResult = chooseSpinResult()
     for reel = 1, 3 do
         reelWindows[reel] = {randomSymbol(), randomSymbol(), randomSymbol()}
         reelImageY[reel] = 3
@@ -448,6 +482,7 @@ local function spin()
                 if frame >= stopAt[reel] then
                     stopped[reel] = true
                     reelImageY[reel] = 5
+                    reelWindows[reel][2] = spinResult[reel]
                 elseif frame % interval == 0 then
                     shiftReel(reel)
                     reelImageY[reel] = reelImageY[reel] + 1
