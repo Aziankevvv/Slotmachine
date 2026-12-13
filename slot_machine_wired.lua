@@ -89,6 +89,7 @@ end
 local cardId, pin, balance = nil, "", nil
 local page, status = "home", "Insert your floppy account card"
 local busy = false
+local autoSpinEnabled, autoSpinTimer, autoBlink = false, nil, false
 local passwordPromptActive, exitAuthorized, ctrlHeld = false, false, false
 local reelWindows = {
     {SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]},
@@ -126,6 +127,20 @@ end
 local function prettyBalance()
     if balance == nil then return "---" end
     return tostring(balance)
+end
+
+local function autoButtonColor()
+    if not autoSpinEnabled then return colors.red end
+    return autoBlink and colors.lime or colors.green
+end
+
+local function autoButtonLabel(width)
+    if width >= 8 then return autoSpinEnabled and "AUTO ON" or "AUTO OFF" end
+    return "AUTO"
+end
+
+local function compactAutoWidth()
+    return math.min(8, math.max(4, math.floor(screenW / 3)))
 end
 
 local function randomSymbol()
@@ -181,7 +196,7 @@ local function safePlayNote(instrument, volume, pitch)
 end
 
 local WIN_SOUNDS = {
-    orange = {instrument = "banjo", pitches = {10, 14, 17}, gap = 0.14},
+    orange = {instrument = "harp", pitches = {10, 14, 17}, gap = 0.14},
     bell = {instrument = "cow_bell", pitches = {17, 14, 17}, gap = 0.18},
     seven = {instrument = "pling", pitches = {15, 18, 22, 24}, gap = 0.12},
     dollar = {instrument = "chime", pitches = {12, 19, 23}, gap = 0.16},
@@ -240,12 +255,23 @@ local function drawPinPadCompact()
     centered(4, "C 0 OK", colors.yellow)
 end
 
+local function drawCompactHeader()
+    local autoWidth = compactAutoWidth()
+    local balanceText = cardId and ("$" .. prettyBalance()) or "NO DISK"
+    term.setBackgroundColor(colors.black)
+    term.setTextColor(colors.lightBlue)
+    term.setCursorPos(1, 1)
+    term.write(balanceText:sub(1, math.max(1, screenW - autoWidth)))
+    fillButton(screenW - autoWidth + 1, 1, screenW, 1, autoButtonLabel(autoWidth), autoButtonColor())
+end
+
 local function drawHomeCompact()
     term.setBackgroundColor(colors.black)
     term.clear()
-    centered(1, cardId and ("$" .. prettyBalance()) or "NO DISK", colors.lightBlue)
+    drawCompactHeader()
     centered(2, "$" .. bet, colors.yellow)
-    fillButton(math.max(1, screenW - 2), 2, screenW, 2, "GO", colors.blue)
+    local goWidth = math.min(5, math.max(3, math.floor(screenW / 5)))
+    fillButton(screenW - goWidth + 1, 2, screenW, 2, "GO", colors.blue)
 
     local third = math.floor(screenW / 3)
     local compactLabels = {"-5", "CLR", "+15", "+30", "+50", "+100"}
@@ -263,7 +289,7 @@ end
 local function drawSpinningCompact()
     term.setBackgroundColor(colors.black)
     term.clear()
-    centered(1, cardId and ("$" .. prettyBalance()) or "NO DISK", colors.lightBlue)
+    drawCompactHeader()
     for row = 1, 3 do
         centered(row + 1,
             reelWindows[1][row].short .. " " .. reelWindows[2][row].short .. " " .. reelWindows[3][row].short,
@@ -322,8 +348,10 @@ local function drawGraphicMachine()
             (amount < 0 and colors.red or (amount >= 100 and colors.orange or colors.green))
         fillButton(x1, betY, x2, betY + 1, button.label, background)
     end
-    fillButton(math.floor((screenW - 14) / 2) + 1, screenH - 1, math.floor((screenW + 14) / 2), screenH,
-        "SPIN  $" .. bet, colors.blue)
+    local controlSplit = math.floor(screenW / 2)
+    fillButton(1, screenH - 1, controlSplit, screenH, "SPIN  $" .. bet, colors.blue)
+    fillButton(controlSplit + 1, screenH - 1, screenW, screenH,
+        autoButtonLabel(screenW - controlSplit), autoButtonColor())
 end
 
 local function draw()
@@ -457,8 +485,18 @@ end
 
 local function spin()
     if busy then return end
-    if not cardId then status = "Insert your floppy account card"; draw(); return end
+    if autoSpinTimer then
+        os.cancelTimer(autoSpinTimer)
+        autoSpinTimer = nil
+    end
+    if not cardId then
+        autoSpinEnabled = false
+        status = "Insert your floppy account card"
+        draw()
+        return
+    end
     if #pin ~= 5 or balance == nil then
+        autoSpinEnabled = false
         page, status = "pin", "Enter your 5-digit PIN"
         draw()
         return
@@ -469,6 +507,7 @@ local function spin()
     draw()
     local paid, detail = bankTransaction("wit", bet, spinCardId, spinPin)
     if not paid then
+        autoSpinEnabled = false
         busy, status = false, "Bet declined: " .. detail
         draw()
         return
@@ -527,7 +566,37 @@ local function spin()
         page = cardId and "pin" or "home"
         status = cardId and "Card changed - enter its PIN" or "Insert your floppy account card"
     end
+    if autoSpinEnabled then
+        if cardId == spinCardId and pin == spinPin and balance ~= nil and balance >= bet then
+            autoSpinTimer = os.startTimer(0.75)
+        else
+            autoSpinEnabled = false
+            autoSpinTimer = nil
+            if cardId == spinCardId and balance ~= nil and balance < bet then
+                status = "Auto-spin stopped: not enough balance"
+            end
+        end
+    end
     busy = false
+    draw()
+end
+
+local function toggleAutoSpin()
+    if autoSpinEnabled then
+        autoSpinEnabled = false
+        if autoSpinTimer then os.cancelTimer(autoSpinTimer) end
+        autoSpinTimer = nil
+        status = "Auto-spin disabled"
+    elseif not cardId or #pin ~= 5 or balance == nil then
+        status = "Insert floppy and enter PIN first"
+    elseif balance < bet then
+        status = "Not enough balance for Auto-spin"
+    else
+        autoSpinEnabled = true
+        autoBlink = true
+        status = "Auto-spin enabled"
+        if not busy then autoSpinTimer = os.startTimer(0.5) end
+    end
     draw()
 end
 
@@ -582,6 +651,9 @@ local function touchLoop()
             ctrlHeld = false
         elseif event == "key" and ctrlHeld and side == keys.r then
             if requestExitPassword() then return end
+        elseif event == "timer" and autoSpinTimer == side then
+            autoSpinTimer = nil
+            if autoSpinEnabled and not busy then spin() end
         elseif event == "monitor_touch" and side == monitorName and not busy then
             if page == "pin" then
                 if graphicMode then handleGraphicPinTouch(x, y) else handleCompactPinTouch(x, y) end
@@ -590,10 +662,10 @@ local function touchLoop()
                     local cell = math.floor(screenW / #BET_BUTTONS)
                     local index = math.min(#BET_BUTTONS, math.floor((x - 1) / cell) + 1)
                     adjustBet(index)
-                elseif y >= screenH - 1 then
+                elseif y >= screenH - 1 and x <= math.floor(screenW / 2) then
                     spin()
                 end
-            elseif y == 2 and x >= screenW - 2 then
+            elseif y == 2 and x > screenW - math.min(5, math.max(3, math.floor(screenW / 5))) then
                 spin()
             elseif y == 3 or y == 4 then
                 local third = math.floor(screenW / 3)
@@ -606,10 +678,28 @@ local function touchLoop()
     end
 end
 
+local function autoTouchWatcher()
+    while true do
+        local _, side, x, y = os.pullEvent("monitor_touch")
+        if side == monitorName and not passwordPromptActive and page ~= "pin" then
+            local isAutoButton
+            if graphicMode then
+                isAutoButton = y >= screenH - 1 and x > math.floor(screenW / 2)
+            else
+                isAutoButton = y == 1 and x > screenW - compactAutoWidth()
+            end
+            if isAutoButton then toggleAutoSpin() end
+        end
+    end
+end
+
 local function diskWatcher()
     while true do
         local foundId = readCardId()
         if foundId ~= cardId then
+            autoSpinEnabled = false
+            if autoSpinTimer then os.cancelTimer(autoSpinTimer) end
+            autoSpinTimer = nil
             cardId, pin, balance = foundId, "", nil
             if busy then
                 status = "Card changed during spin"
@@ -628,14 +718,15 @@ end
 
 local function animationLoop()
     while true do
-        if graphicMode and not busy and not passwordPromptActive then draw() end
+        if autoSpinEnabled then autoBlink = not autoBlink end
+        if (graphicMode or autoSpinEnabled) and not busy and not passwordPromptActive then draw() end
         sleep(0.25)
     end
 end
 
 while not exitAuthorized do
     local ok, err = pcall(function()
-        parallel.waitForAny(diskWatcher, touchLoop, animationLoop)
+        parallel.waitForAny(diskWatcher, touchLoop, animationLoop, autoTouchWatcher)
     end)
     if exitAuthorized then break end
     if not ok then
