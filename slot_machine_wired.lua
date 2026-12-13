@@ -46,7 +46,7 @@ local monitor = peripheral.wrap(monitorName)
 monitor.setTextScale(0.5)
 local previousTerm = term.redirect(monitor)
 local screenW, screenH = term.getSize()
-local graphicMode = screenW >= 35 and screenH >= 25
+local graphicMode = screenW >= 35 and screenH >= 19
 
 local runningPath = shell.getRunningProgram() or "slot_machine_wired.lua"
 local runningDir = fs.getDir(runningPath)
@@ -58,7 +58,19 @@ for _, symbol in ipairs(SYMBOLS) do
         term.redirect(previousTerm)
         error("Missing sprite " .. path .. ". Copy the images folder beside this program.")
     end
-    sprites[symbol.name] = paintutils.loadImage(path)
+    local file = fs.open(path, "r")
+    if not file then
+        term.redirect(previousTerm)
+        error("Cannot open sprite " .. path .. ". Make sure it is a file, not a folder.")
+    end
+    local contents = file.readAll()
+    file.close()
+    local image = paintutils.parseImage(contents)
+    if type(image) ~= "table" or #image == 0 then
+        term.redirect(previousTerm)
+        error("Sprite is empty or invalid: " .. path)
+    end
+    sprites[symbol.name] = image
 end
 
 local cardId, pin, balance = nil, "", nil
@@ -70,6 +82,7 @@ local reelWindows = {
     {SYMBOLS[2], SYMBOLS[3], SYMBOLS[5]}
 }
 local finalSymbols = {SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]}
+local reelImageY = {5, 5, 5}
 
 local function centered(y, text, foreground)
     if y < 1 or y > screenH then return end
@@ -174,26 +187,23 @@ local function drawGraphicMachine()
     centered(2, status, colors.white)
 
     local cellW = math.floor(screenW / 3)
-    local spriteW, spriteTop = 8, 3
+    local spriteW, reelTop, reelBottom = 8, 3, 12
     local reelX = {
         math.floor((cellW - spriteW) / 2) + 1,
         cellW + math.floor((cellW - spriteW) / 2) + 1,
         cellW * 2 + math.floor((cellW - spriteW) / 2) + 1
     }
-    local reelY = {spriteTop, spriteTop + 6, spriteTop + 12}
     for reel = 1, 3 do
         local panelLeft = (reel - 1) * cellW + 1
         local panelRight = reel == 3 and screenW or reel * cellW
-        paintutils.drawFilledBox(panelLeft, spriteTop, panelRight, math.min(screenH - 4, spriteTop + 17), colors.lightGray)
+        paintutils.drawFilledBox(panelLeft, reelTop, panelRight, reelBottom, colors.lightGray)
     end
-    local paylineY = spriteTop + 9
+    local paylineY = 8
     paintutils.drawLine(1, paylineY, screenW, paylineY, colors.gray)
     for reel = 1, 3 do
-        for row = 1, 3 do
-            paintutils.drawImage(sprites[reelWindows[reel][row].name], reelX[reel], reelY[row])
-        end
+        paintutils.drawImage(sprites[finalSymbols[reel].name], reelX[reel], reelImageY[reel])
     end
-    local betY = screenH - 3
+    local betY = screenH - 5
     local cell = math.floor(screenW / #BET_MULTIPLIERS)
     local labels = {"x1", "x3", "x5", "x10", "x25"}
     for i, multiplier in ipairs(BET_MULTIPLIERS) do
@@ -294,6 +304,7 @@ local function spin()
 
     for reel = 1, 3 do
         reelWindows[reel] = {randomSymbol(), randomSymbol(), randomSymbol()}
+        reelImageY[reel] = 3
     end
     local stopAt, stopped = {24, 34, 44}, {false, false, false}
     for frame = 1, 44 do
@@ -303,8 +314,11 @@ local function spin()
                 local interval = remaining > 9 and 1 or (remaining > 4 and 2 or 3)
                 if frame >= stopAt[reel] then
                     stopped[reel] = true
+                    reelImageY[reel] = 5
                 elseif frame % interval == 0 then
                     shiftReel(reel)
+                    reelImageY[reel] = reelImageY[reel] + 1
+                    if reelImageY[reel] > 7 then reelImageY[reel] = 3 end
                 end
             end
             finalSymbols[reel] = reelWindows[reel][2]
@@ -385,7 +399,7 @@ local function touchLoop()
             if page == "pin" then
                 if graphicMode then handleGraphicPinTouch(x, y) else handleCompactPinTouch(x, y) end
             elseif graphicMode then
-                if y == screenH - 3 or y == screenH - 2 then
+                if y == screenH - 5 or y == screenH - 4 then
                     local index = math.min(#BET_MULTIPLIERS, math.floor((x - 1) * #BET_MULTIPLIERS / screenW) + 1)
                     selectBet(index)
                 elseif y >= screenH - 1 then
