@@ -6,7 +6,7 @@ local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
 local EXIT_PASSWORD = "Filipp"
 local SOUND_VOLUME = 3.0
-local WIN_CHANCE = 34
+local WIN_CHANCE = 22.1
 
 local BASE_BET = 5
 local BET_BUTTONS = {
@@ -178,7 +178,7 @@ local function randomWinningSymbol()
 end
 
 local function chooseSpinResult()
-    if math.random(100) <= WIN_CHANCE then
+    if math.random() * 100 < WIN_CHANCE then
         local winner = randomWinningSymbol()
         return {winner, winner, winner}
     end
