@@ -7,6 +7,7 @@ local BANK_PROTOCOL = "banking"
 
 local BASE_BET = 5
 local BET_MULTIPLIERS = {1, 3, 5, 10, 25}
+local MAX_BET = 9007199254740991
 local selectedMultiplier = 1
 local bet = BASE_BET * selectedMultiplier
 
@@ -261,10 +262,25 @@ local function bankTransaction(kind, amount, account, accountPin)
     return response[2] == true, tostring(response[3])
 end
 
+local function affordableBetLimit()
+    local limit = MAX_BET
+    if balance ~= nil then
+        limit = math.min(limit, math.max(BASE_BET, math.floor(balance)))
+    end
+    return limit
+end
+
 local function selectBet(index)
-    selectedMultiplier = BET_MULTIPLIERS[index]
-    bet = BASE_BET * selectedMultiplier
-    status = "Bet set to $" .. bet
+    local multiplier = BET_MULTIPLIERS[index]
+    selectedMultiplier = multiplier
+    if multiplier == 1 then
+        bet = BASE_BET
+        status = "Bet reset to $" .. BASE_BET
+        return
+    end
+
+    bet = math.min(bet * multiplier, affordableBetLimit())
+    status = "Bet multiplied by x" .. multiplier .. " to $" .. bet
 end
 
 local function matchingPrize()
@@ -341,6 +357,7 @@ local function spin()
     else
         status = "No match - try again"
     end
+    if balance ~= nil then bet = math.min(bet, affordableBetLimit()) end
     if cardId == spinCardId and pin == spinPin then
         page = "home"
     else
@@ -359,6 +376,7 @@ local function confirmPin()
     local ok, response = queryBalance()
     if ok then
         balance = tonumber(response)
+        bet = math.min(bet, affordableBetLimit())
         page, status = "home", "PIN accepted - choose your bet"
     else
         balance, status = nil, "PIN rejected: " .. response
