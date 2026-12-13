@@ -150,6 +150,27 @@ local function playWinSound()
     end
 end
 
+local function playDiamondJackpotSound()
+    if not speaker then return end
+    for repeatCount = 1, 3 do
+        for noteIndex, pitch in ipairs({18, 21, 24}) do
+            safePlayNote("bell", SOUND_VOLUME, pitch)
+            if noteIndex < 3 then sleep(0.20) end
+        end
+        if repeatCount < 3 then sleep(0.30) end
+    end
+end
+
+local function playLoseSound()
+    if not speaker then return end
+    safePlayNote("basedrum", SOUND_VOLUME, 3)
+    sleep(0.10)
+    for _, pitch in ipairs({5, 4, 3, 2, 1, 0}) do
+        safePlayNote("didgeridoo", SOUND_VOLUME, pitch)
+        if pitch > 0 then sleep(0.14) end
+    end
+end
+
 local function drawCasinoBackground()
     backgroundFrame = backgroundFrame + 1
     paintutils.drawFilledBox(1, 1, screenW, screenH, colors.black)
@@ -447,13 +468,17 @@ local function spin()
         if credited then
             if cardId == spinCardId and pin == spinPin then balance = tonumber(newBalance) end
             status = "WIN! $" .. prize .. " credited"
-            playWinSound()
+            if finalSymbols[1].name == "diamond" then
+                playDiamondJackpotSound()
+            else
+                playWinSound()
+            end
         else
             status = "Payout failed: " .. newBalance
         end
     else
         status = "No match - try again"
-        safePlayNote("bass", SOUND_VOLUME, 3)
+        playLoseSound()
     end
     if balance ~= nil then bet = math.min(bet, affordableBetLimit()) end
     if cardId == spinCardId and pin == spinPin then
