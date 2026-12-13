@@ -9,7 +9,7 @@ The slot layout and the six NFP symbols (`7`, bell, diamond, dollar, none, and o
 1. Keep `slot_machine_wired.lua` and the `images` folder together on the casino computer. The program loads the NFP files from that folder. `slot_machine.lua` is an identical alternate filename.
 2. Connect the Advanced Computer's wireless modem on the left to the bank server's Rednet network. The disk drive can be exposed through the wired modem network.
 3. The bank server ID is set to `6829` near the top of the Lua file.
-4. Start the program with `slot_machine_wired` (or `slot_machine`). BlackjackMP installed by `gitGet install MavricMC/CC-BlackjackMP` is a separate program; this slot machine uses its `banking` protocol message format with your bank server ID `6829`.
+4. Start the program with `slot_machine_wired`. BlackjackMP installed by `gitGet install MavricMC/CC-BlackjackMP` is a separate program; this slot machine uses its `banking` protocol message format with your bank server ID ``.
 5. Insert a floppy disk registered as a bank account. Enter its five-digit PIN and press `OK`. Once accepted, the PIN pad disappears and the balance is shown.
 
 ## Controls
