@@ -10,24 +10,31 @@ local bet, betBuffer = 1, ""
 local inputMode = "pin"
 
 -- Monitor and drive can be local or exposed through a wired modem network.
-local monitorName, driveName, modemSide
+local monitorName, driveNames, modemSides
+driveNames = {}
+modemSides = {}
+local function hasType(name, wanted)
+    for _, kind in ipairs({peripheral.getType(name)}) do
+        if kind == wanted then return true end
+    end
+    return false
+end
 for _, name in ipairs(peripheral.getNames()) do
-    local kind = peripheral.getType(name)
-    if kind == "monitor" and not monitorName then monitorName = name end
-    if kind == "drive" and not driveName then driveName = name end
+    if hasType(name, "monitor") and not monitorName then monitorName = name end
+    if hasType(name, "drive") then table.insert(driveNames, name) end
 end
 -- rednet.open needs the local modem's side, not a remote modem peripheral.
 for _, side in ipairs(rs.getSides()) do
-    if peripheral.getType(side) == "modem" and not modemSide then modemSide = side end
+    if hasType(side, "modem") then table.insert(modemSides, side) end
 end
 local monitor = monitorName and peripheral.wrap(monitorName)
 
 if not monitor then error("Kein Monitor gefunden (auch nicht im Wired-Modem-Netzwerk).") end
-if not driveName then error("Kein Diskettenlaufwerk gefunden (auch nicht im Wired-Modem-Netzwerk).") end
-if not modemSide then error("Bitte ein Modem anschliessen.") end
+if #driveNames == 0 then error("Kein Diskettenlaufwerk gefunden (auch nicht im Wired-Modem-Netzwerk).") end
+if #modemSides == 0 then error("Kein lokales Modem gefunden.") end
 if BANK_SERVER_ID == 0 then error("BANK_SERVER_ID oben im Script auf die ID des Bankservers setzen.") end
 
-rednet.open(modemSide)
+for _, side in ipairs(modemSides) do rednet.open(side) end
 monitor.setTextScale(0.5)
 local width, height = monitor.getSize()
 local cardId, pin, message = nil, "", "Diskette einlegen"
@@ -83,6 +90,23 @@ local function draw()
     button(math.max(1, math.floor((width - 12) / 2)), height - 1,
         math.min(width, math.floor((width - 12) / 2) + 11), height, "SPIN  $" .. bet,
         colors.blue, colors.white)
+end
+
+local function scanDrives()
+    local foundId
+    for _, name in ipairs(driveNames) do
+        if disk.isPresent(name) then
+            foundId = disk.getID(name)
+            if foundId ~= nil then break end
+        end
+    end
+
+    if foundId ~= cardId then
+        cardId, pin = foundId, ""
+        if cardId then message = "Diskette erkannt - PIN eingeben"
+        else message = "Diskette entnommen" end
+        draw()
+    end
 end
 
 local function request(kind, amount)
@@ -194,29 +218,33 @@ local function hitButton(x, y)
     return false
 end
 
-draw()
-while true do
-    local event, side, x, y = os.pullEvent()
-    if event == "disk" and side == driveName then
-        cardId = disk.getID(driveName)
-        pin = ""
-        message = cardId and "Diskette erkannt - PIN eingeben" or "Diskette einlegen"
-        draw()
-    elseif event == "disk_eject" and side == driveName then
-        cardId, pin = nil, ""
-        message = "Diskette entnommen"
-        draw()
-    elseif event == "monitor_touch" and side == monitorName then
-        if not busy then
+local function diskWatcher()
+    while true do
+        scanDrives()
+        sleep(0.25)
+    end
+end
+
+local function touchLoop()
+    draw()
+    while true do
+        local event, side, x, y = os.pullEvent()
+        if event == "monitor_touch" and side == monitorName and not busy then
             if y == 6 then
                 inputMode, betBuffer = "bet", ""
                 message = "Einsatz-Ziffern tippen, dann OK"
             elseif y == 10 then
                 inputMode = "pin"
                 message = "PIN-Ziffern tippen, dann OK"
-            elseif y == height and x >= math.floor((width - 12) / 2) then spin()
-            else hitButton(x, y) end
+            elseif y == height and x >= math.floor((width - 12) / 2) then
+                spin()
+            else
+                hitButton(x, y)
+            end
             draw()
         end
     end
 end
+
+-- Polling works with wired-network drives even when their disk events are not forwarded.
+parallel.waitForAny(diskWatcher, touchLoop)
