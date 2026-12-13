@@ -38,7 +38,9 @@ for _, side in ipairs(modemSides) do rednet.open(side) end
 monitor.setTextScale(0.5)
 local width, height = monitor.getSize()
 local cardId, pin, message = nil, "", "Diskette einlegen"
+local balanceValue
 local result = {"?", "?", "?"}
+local reelOffset = {0, 0, 0}
 local busy = false
 
 local function center(y, text, color)
@@ -63,28 +65,75 @@ local function button(x1, y1, x2, y2, label, bg, fg)
     monitor.setBackgroundColor(colors.black)
 end
 
+local iconPattern = {
+    ["7"] = {"11111", "00001", "00010", "00100", "00100"},
+    DIA = {"00100", "01110", "11111", "01110", "00100"},
+    EMR = {"00100", "01110", "11111", "01110", "00100"},
+    CHERRY = {"01010", "11111", "11111", "01110", "00100"},
+    BELL = {"00100", "01110", "01110", "01110", "11111"},
+    STAR = {"00100", "10101", "01110", "11111", "01010"}
+}
+local iconColor = {
+    ["7"] = colors.yellow, DIA = colors.cyan, EMR = colors.lime,
+    CHERRY = colors.red, BELL = colors.orange, STAR = colors.magenta
+}
+
+local function drawReels()
+    local cellW = math.max(3, math.floor((width - 4) / 3))
+    local gap = 1
+    local total = cellW * 3 + gap * 2
+    local startX = math.max(1, math.floor((width - total) / 2) + 1)
+    for reel = 1, 3 do
+        local x1 = startX + (reel - 1) * (cellW + gap)
+        for y = 3, 7 do
+            monitor.setCursorPos(x1, y)
+            monitor.setBackgroundColor(colors.gray)
+            monitor.setTextColor(colors.white)
+            monitor.write(string.rep(" ", cellW))
+        end
+        local pattern = iconPattern[result[reel]] or iconPattern.STAR
+        local color = iconColor[result[reel]] or colors.white
+        local iconX = x1 + math.floor((cellW - 5) / 2)
+        local iconY = 3 + reelOffset[reel]
+        for py = 1, 5 do
+            local y = iconY + py - 1
+            if y >= 3 and y <= 7 then
+                for px = 1, 5 do
+                    monitor.setCursorPos(iconX + px - 1, y)
+                    monitor.setBackgroundColor(pattern[py]:sub(px, px) == "1" and color or colors.gray)
+                    monitor.write(" ")
+                end
+            end
+        end
+    end
+    monitor.setBackgroundColor(colors.black)
+end
+
 local function draw()
     monitor.setBackgroundColor(colors.black)
     monitor.setTextColor(colors.white)
     monitor.clear()
     center(1, "FLOPPY SLOTS", colors.yellow)
-    center(2, "Guthaben: Bankkonto auf Diskette", colors.lightGray)
-    center(4, "[ " .. result[1] .. " ] [ " .. result[2] .. " ] [ " .. result[3] .. " ]", colors.lime)
-    center(6, "Einsatz: $" .. bet .. "  (hier tippen zum Aendern)", colors.white)
-    center(7, "777 x10 | DIA x5 | EMR x3 | andere Dreier x2", colors.lightGray)
-    center(9, message, colors.orange)
-    if cardId then center(10, "Karte: " .. tostring(cardId) .. "  PIN: " .. string.rep("*", #pin) .. "  Einsatz: " .. (inputMode == "bet" and betBuffer or ""), colors.cyan) end
+    center(2, "Guthaben: $" .. (balanceValue and tostring(balanceValue) or "---"), colors.lightBlue)
+    drawReels()
+    center(8, "Ergebnis: " .. result[1] .. " / " .. result[2] .. " / " .. result[3], colors.yellow)
+    center(9, "Einsatz: $" .. bet .. " (tippen) | 7 x10 DIA x5 EMR x3", colors.white)
+    center(10, message, colors.orange)
+    if cardId then
+        center(11, "Karte " .. tostring(cardId) .. "  PIN " .. string.rep("*", #pin) ..
+            (inputMode == "bet" and "  Einsatz " .. betBuffer or ""), colors.cyan)
+    end
 
     local cellW = math.max(3, math.floor((width - 4) / 3))
     local gap = 1
     local total = cellW * 3 + gap * 2
     local startX = math.max(1, math.floor((width - total) / 2) + 1)
-    local y1 = math.max(11, height - 8)
+    local y1 = math.max(12, height - 7)
     local labels = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "OK"}
     for i, label in ipairs(labels) do
         local row, col = math.floor((i - 1) / 3), (i - 1) % 3
         local x1 = startX + col * (cellW + gap)
-        button(x1, y1 + row * 2, x1 + cellW - 1, y1 + row * 2, label,
+        button(x1, y1 + row, x1 + cellW - 1, y1 + row, label,
             label == "OK" and colors.green or (label == "CLR" and colors.red or colors.gray), colors.white)
     end
     button(math.max(1, math.floor((width - 12) / 2)), height - 1,
@@ -102,11 +151,21 @@ local function scanDrives()
     end
 
     if foundId ~= cardId then
-        cardId, pin = foundId, ""
+        cardId, pin, balanceValue = foundId, "", nil
         if cardId then message = "Diskette erkannt - PIN eingeben"
         else message = "Diskette entnommen" end
         draw()
     end
+end
+
+local function queryBalance()
+    rednet.send(BANK_SERVER_ID,
+        {"bal", cardId, ATM_NAME, pin, COIN_AMOUNT, COIN_RATIO, COIN_NAME}, PROTOCOL)
+    local sender, response = rednet.receive(PROTOCOL, 5)
+    if sender ~= BANK_SERVER_ID or type(response) ~= "table" or response[1] ~= "balR" then
+        return false, "Keine gueltige Antwort vom Bankserver"
+    end
+    return response[2] == true, tostring(response[3])
 end
 
 local function request(kind, amount)
@@ -143,18 +202,21 @@ local function spin()
         draw()
         return
     end
+    balanceValue = tonumber(response)
 
     message = "Walzen drehen..."
     local targets = {symbols[math.random(#symbols)], symbols[math.random(#symbols)], symbols[math.random(#symbols)]}
-    local stopAt, stopped = {16, 23, 30}, {false, false, false}
-    for frame = 1, 30 do
+    local stopAt, stopped, steps = {18, 27, 36}, {false, false, false}, {0, 0, 0}
+    for frame = 1, 36 do
         for reel = 1, 3 do
             if not stopped[reel] then
                 local remaining = stopAt[reel] - frame
                 local interval = remaining > 7 and 1 or (remaining > 3 and 2 or 3)
                 if frame >= stopAt[reel] then
-                    result[reel], stopped[reel] = targets[reel], true
+                    result[reel], reelOffset[reel], stopped[reel] = targets[reel], 0, true
                 elseif frame % interval == 0 then
+                    steps[reel] = steps[reel] + 1
+                    reelOffset[reel] = ((steps[reel] - 1) % 9) - 4
                     result[reel] = symbols[math.random(#symbols)]
                 end
             end
@@ -165,7 +227,9 @@ local function spin()
     local win = payout(result[1], result[2], result[3])
     if win > 0 then
         local paid, detail = request("dep", win)
-        if paid then message = "GEWONNEN! $" .. win .. " gutgeschrieben (" .. detail .. ")"
+        if paid then
+            balanceValue = tonumber(detail)
+            message = "GEWONNEN! $" .. win .. " gutgeschrieben"
         else message = "Gewinn $" .. win .. "! Auszahlung fehlgeschlagen: " .. detail end
     else
         message = "Kein Gewinn. Nochmal?"
@@ -179,11 +243,11 @@ local function hitButton(x, y)
     local gap = 1
     local total = cellW * 3 + gap * 2
     local startX = math.max(1, math.floor((width - total) / 2) + 1)
-    local y1 = math.max(11, height - 8)
+    local y1 = math.max(12, height - 7)
     for i = 1, 12 do
         local row, col = math.floor((i - 1) / 3), (i - 1) % 3
         local x1 = startX + col * (cellW + gap)
-        local top, bottom = y1 + row * 2, y1 + row * 2
+        local top, bottom = y1 + row, y1 + row
         if x >= x1 and x < x1 + cellW and y >= top and y <= bottom then
             local label = ({"1","2","3","4","5","6","7","8","9","CLR","0","OK"})[i]
             if label == "CLR" then
@@ -199,7 +263,14 @@ local function hitButton(x, y)
                     end
                     inputMode, betBuffer = "pin", ""
                 elseif #pin == 5 then
-                    message = "PIN angenommen - SPIN druecken"
+                    local ok, detail = queryBalance()
+                    if ok then
+                        balanceValue = tonumber(detail)
+                        message = "PIN korrekt - Kontostand geladen"
+                    else
+                        balanceValue = nil
+                        message = "PIN/Bankserver Fehler: " .. detail
+                    end
                 else
                     message = "PIN muss genau 5 Ziffern haben"
                 end
@@ -230,10 +301,10 @@ local function touchLoop()
     while true do
         local event, side, x, y = os.pullEvent()
         if event == "monitor_touch" and side == monitorName and not busy then
-            if y == 6 then
+            if y == 9 then
                 inputMode, betBuffer = "bet", ""
                 message = "Einsatz-Ziffern tippen, dann OK"
-            elseif y == 10 then
+            elseif y == 11 then
                 inputMode = "pin"
                 message = "PIN-Ziffern tippen, dann OK"
             elseif y == height and x >= math.floor((width - 12) / 2) then
