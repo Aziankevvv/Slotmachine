@@ -5,6 +5,7 @@ local BANK_SERVER_ID = 6829
 local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
 local EXIT_PASSWORD = "Filipp"
+local SOUND_VOLUME = 3.0
 
 local BASE_BET = 5
 local BET_BUTTONS = {
@@ -144,7 +145,7 @@ end
 local function playWinSound()
     if not speaker then return end
     for i, pitch in ipairs({15, 18, 21}) do
-        safePlayNote("bell", 1.2, pitch)
+        safePlayNote("bell", SOUND_VOLUME, pitch)
         if i < 3 then sleep(0.12) end
     end
 end
@@ -410,7 +411,7 @@ local function spin()
         return
     end
     if cardId == spinCardId and pin == spinPin then balance = tonumber(detail) end
-    safePlayNote("pling", 1.2, 20)
+    safePlayNote("pling", SOUND_VOLUME, 20)
     page, status = "spin", "Reels spinning..."
 
     for reel = 1, 3 do
@@ -452,7 +453,7 @@ local function spin()
         end
     else
         status = "No match - try again"
-        safePlayNote("bass", 1.5, 3)
+        safePlayNote("bass", SOUND_VOLUME, 3)
     end
     if balance ~= nil then bet = math.min(bet, affordableBetLimit()) end
     if cardId == spinCardId and pin == spinPin then
