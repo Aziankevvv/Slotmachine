@@ -17,7 +17,9 @@ local BET_BUTTONS = {
     {label = "+$50", amount = 50},
     {label = "+$100", amount = 100}
 }
-local MAX_BET = math.floor(9007199254740991 / BASE_BET) * BASE_BET
+local MAX_BET = 2000
+local SPIN_LIMIT = 50
+local COOLDOWN_MS = 15 * 60 * 1000
 local bet = BASE_BET
 
 local SYMBOLS = {
@@ -90,6 +92,7 @@ local cardId, pin, balance = nil, "", nil
 local page, status = "home", "Insert your floppy account card"
 local busy = false
 local autoSpinEnabled, autoSpinTimer, autoBlink = false, nil, false
+local cardLimit = nil
 local passwordPromptActive, exitAuthorized, ctrlHeld = false, false, false
 local reelWindows = {
     {SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]},
@@ -99,6 +102,68 @@ local reelWindows = {
 local finalSymbols = {SYMBOLS[1], SYMBOLS[2], SYMBOLS[3]}
 local reelImageY = {5, 5, 5}
 local backgroundFrame = 0
+
+local function limitPath(id)
+    for _, driveName in ipairs(driveNames) do
+        local ok, present = pcall(disk.isPresent, driveName)
+        if ok and present then
+            local idOk, diskId = pcall(disk.getID, driveName)
+            if idOk and diskId == id then
+                local mountOk, mount = pcall(disk.getMountPath, driveName)
+                if mountOk and mount then return fs.combine(mount, ".slot_spin_limit") end
+            end
+        end
+    end
+    return nil
+end
+
+local function loadCardLimit(id)
+    local path = limitPath(id)
+    if not path then return nil end
+    if not fs.exists(path) then return {count = 0, untilTime = 0} end
+    local ok, result = pcall(function()
+        local file = assert(fs.open(path, "r"))
+        local data = file.readAll()
+        file.close()
+        local count, untilTime = data:match("^(%d+),(%d+)%s*$")
+        count, untilTime = tonumber(count), tonumber(untilTime)
+        assert(count and count <= SPIN_LIMIT and untilTime and (count < SPIN_LIMIT or untilTime > 0))
+        return {count = count, untilTime = untilTime}
+    end)
+    return ok and result or nil
+end
+
+local function remainingPause(limit)
+    if not limit or limit.count < SPIN_LIMIT then return 0 end
+    return math.max(0, math.ceil((limit.untilTime - os.epoch("utc")) / 1000))
+end
+
+local function limitText()
+    if not cardId then return "Insert floppy" end
+    if not cardLimit then return "Card limit unavailable" end
+    local seconds = remainingPause(cardLimit)
+    if seconds > 0 then return string.format("BREAK %02d:%02d", math.floor(seconds / 60), seconds % 60) end
+    local count = cardLimit.count == SPIN_LIMIT and 0 or cardLimit.count
+    return "Spins left: " .. (SPIN_LIMIT - count) .. "/" .. SPIN_LIMIT
+end
+
+local function reserveSpin(id)
+    if not cardLimit then return false, "Card limit unavailable" end
+    if remainingPause(cardLimit) > 0 then return false, "Break in progress" end
+    local count = cardLimit.count == SPIN_LIMIT and 0 or cardLimit.count
+    local nextCount = count + 1
+    local untilTime = nextCount == SPIN_LIMIT and os.epoch("utc") + COOLDOWN_MS or 0
+    local path = limitPath(id)
+    if not path then return false, "Floppy unavailable" end
+    local ok = pcall(function()
+        local file = assert(fs.open(path, "w"))
+        file.write(tostring(nextCount) .. "," .. string.format("%.0f", untilTime))
+        file.close()
+    end)
+    if not ok then cardLimit = nil; return false, "Cannot save limit to floppy" end
+    cardLimit = {count = nextCount, untilTime = untilTime}
+    return true
+end
 
 local function centered(y, text, foreground)
     if y < 1 or y > screenH then return end
@@ -249,6 +314,11 @@ end
 local function drawPinPadCompact()
     term.setBackgroundColor(colors.black)
     term.clear()
+    if cardLimit and remainingPause(cardLimit) > 0 then
+        centered(1, "PLEASE WAIT", colors.orange)
+        centered(2, limitText(), colors.yellow)
+        return
+    end
     centered(1, "1 2 3", colors.white)
     centered(2, "4 5 6", colors.white)
     centered(3, "7 8 9", colors.white)
@@ -257,7 +327,8 @@ end
 
 local function drawCompactHeader()
     local autoWidth = compactAutoWidth()
-    local balanceText = cardId and ("$" .. prettyBalance()) or "NO DISK"
+    local balanceText = cardLimit and remainingPause(cardLimit) > 0 and limitText()
+        or (cardId and ("$" .. prettyBalance()) or "NO DISK")
     term.setBackgroundColor(colors.black)
     term.setTextColor(colors.lightBlue)
     term.setCursorPos(1, 1)
@@ -301,7 +372,7 @@ local function drawPinPadGraphic()
     drawCasinoBackground()
     centered(1, "FLOPPY SLOT MACHINE", colors.yellow)
     centered(2, "Card " .. tostring(cardId) .. "   PIN " .. string.rep("*", #pin), colors.white)
-    centered(3, status, colors.lightGray)
+    centered(3, cardLimit and remainingPause(cardLimit) > 0 and limitText() or status, colors.lightGray)
 
     local labels = {"1", "2", "3", "4", "5", "6", "7", "8", "9", "CLR", "0", "OK"}
     local left, top = math.floor(screenW / 6) + 1, 5
@@ -348,6 +419,7 @@ local function drawGraphicMachine()
             (amount < 0 and colors.red or (amount >= 100 and colors.orange or colors.green))
         fillButton(x1, betY, x2, betY + 1, button.label, background)
     end
+    centered(screenH - 3, limitText(), colors.yellow)
     local controlSplit = math.floor(screenW / 2)
     fillButton(1, screenH - 1, controlSplit, screenH, "SPIN  $" .. bet, colors.blue)
     fillButton(controlSplit + 1, screenH - 1, screenW, screenH,
@@ -502,6 +574,14 @@ local function spin()
         return
     end
 
+    local allowed, limitError = reserveSpin(cardId)
+    if not allowed then
+        autoSpinEnabled = false
+        status = limitError
+        draw()
+        return
+    end
+
     local spinCardId, spinPin = cardId, pin
     busy, status = true, "Charging bet $" .. bet .. "..."
     draw()
@@ -567,7 +647,8 @@ local function spin()
         status = cardId and "Card changed - enter its PIN" or "Insert your floppy account card"
     end
     if autoSpinEnabled then
-        if cardId == spinCardId and pin == spinPin and balance ~= nil and balance >= bet then
+        if cardId == spinCardId and pin == spinPin and balance ~= nil and balance >= bet
+            and cardLimit and remainingPause(cardLimit) == 0 then
             autoSpinTimer = os.startTimer(0.75)
         else
             autoSpinEnabled = false
@@ -589,6 +670,10 @@ local function toggleAutoSpin()
         status = "Auto-spin disabled"
     elseif not cardId or #pin ~= 5 or balance == nil then
         status = "Insert floppy and enter PIN first"
+    elseif not cardLimit then
+        status = "Card limit unavailable"
+    elseif remainingPause(cardLimit) > 0 then
+        status = "Break in progress"
     elseif balance < bet then
         status = "Not enough balance for Auto-spin"
     else
@@ -616,6 +701,7 @@ local function confirmPin()
 end
 
 local function handleCompactPinTouch(x, y)
+    if cardLimit and remainingPause(cardLimit) > 0 then return end
     local col = math.min(3, math.floor((x - 1) * 3 / screenW) + 1)
     if y >= 1 and y <= 3 then
         local digit = (y - 1) * 3 + col
@@ -701,6 +787,7 @@ local function diskWatcher()
             if autoSpinTimer then os.cancelTimer(autoSpinTimer) end
             autoSpinTimer = nil
             cardId, pin, balance = foundId, "", nil
+            cardLimit = cardId and loadCardLimit(cardId) or nil
             if busy then
                 status = "Card changed during spin"
             else
@@ -719,7 +806,8 @@ end
 local function animationLoop()
     while true do
         if autoSpinEnabled then autoBlink = not autoBlink end
-        if (graphicMode or autoSpinEnabled) and not busy and not passwordPromptActive then draw() end
+        if (graphicMode or autoSpinEnabled or (cardLimit and cardLimit.count == SPIN_LIMIT))
+            and not busy and not passwordPromptActive then draw() end
         sleep(0.25)
     end
 end
