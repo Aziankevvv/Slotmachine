@@ -1,4 +1,5 @@
--- Floppy Slots / Black Diamond. Standalone CC:Tweaked bank client.
+-- Floppy Slots / Black Diamond. One playable cabinet hosts the shared jackpot.
+-- First start: floppy_v2 host <other IDs...> or floppy_v2 join <host ID>
 -- On a shared cable network, set MONITOR and DRIVE for this cabinet.
 local BANK_SERVER_ID = 6829
 local ATM_NAME = "floppy-slots"
@@ -11,6 +12,8 @@ local BASE_BET, MAX_BET = 5, 2000
 local SPIN_LIMIT = 250
 local COOLDOWN_MS = 15 * 60 * 1000
 local STATE_FILE = "/.floppy_slots_v2"
+local POOL_IN, POOL_OUT = "floppy_jackpot_request_v1", "floppy_jackpot_state_v1"
+local computer = os.getComputerID()
 local LB, ACK = "casino_leaderboard_v1", "casino_leaderboard_ack_v1"
 local args = {...}
 local floor, ceil, min, max, abs = math.floor, math.ceil, math.min, math.max, math.abs
@@ -54,6 +57,9 @@ local function outcome(reels, bet, pot)
     if reels[1] ~= reels[2] or reels[2] ~= reels[3] then return 0 end
     return reels[1] == BLACK and pot or bet * FACTOR[reels[1]]
 end
+local function blackTriple(r)
+    return r.reels[1]==BLACK and r.reels[2]==BLACK and r.reels[3]==BLACK
+end
 
 local function readFile(path)
     local f = assert(fs.open(path, "r"), "Cannot read " .. path)
@@ -96,11 +102,21 @@ if restore(STATE_FILE) then
     if r then
         assert(integer(r.id) and integer(r.bet) and r.bet >= BASE_BET and r.bet <= MAX_BET
             and type(r.reels) == "table" and integer(r.prize)
-            and (r.phase == "charge" or r.phase == "credit" or r.phase == "due"),
+            and (r.phase=="charge" or r.phase=="credit" or r.phase=="due"
+                or r.phase=="sync" or r.phase=="paid"),
             "Invalid pending round. Check the bank log.")
         for i=1,3 do assert(SYMBOL[r.reels[i]], "Invalid reel record") end
-        assert(r.prize == outcome(r.reels, r.bet, ledger.pot + (r.phase=="charge" and r.bet or 0)),
-            "Invalid prize record. Check the bank log.")
+        if r.serial then
+            assert(ledger.pool and integer(r.serial) and r.serial>0, "Invalid jackpot round")
+            local waiting=r.phase=="charge" or r.phase=="sync"
+            assert((waiting and r.prize==0) or (not waiting and
+                (blackTriple(r) and r.prize>=r.bet or not blackTriple(r) and r.prize==outcome(r.reels,r.bet,0))),
+                "Invalid shared prize record")
+            assert(r.phase~="paid" or blackTriple(r), "Only black diamonds can clear the jackpot")
+        else
+            assert(not ledger.pool and r.prize==outcome(r.reels,r.bet,ledger.pot+(r.phase=="charge" and r.bet or 0)),
+                "Invalid old prize record. Check the bank log.")
+        end
     end
 end
 local function save()
@@ -110,15 +126,23 @@ end
 local function funded()
     local r = ledger.pending
     assert(r.phase == "charge")
-    ledger.pot = ledger.pot + r.bet
-    r.phase = "due"
+    if r.serial then
+        r.phase="sync"
+    else
+        -- An outstanding bank operation from before the network upgrade.
+        ledger.pot=ledger.pot+r.bet
+        r.phase="due"
+    end
     save()
 end
 
 local function settle(newBalance)
     local r = ledger.pending
-    assert(r.phase == "credit" or (r.phase == "due" and r.prize == 0))
-    if r.prize > 0 and r.reels[1] == BLACK then ledger.pot = 0 end
+    assert(r.phase=="credit" or r.phase=="paid" or (r.phase=="due" and r.prize==0))
+    if blackTriple(r) then
+        if r.serial then assert(r.phase=="paid")
+        else ledger.pot=0 end
+    end
     ledger.seq = max(ledger.seq + 1, now())
     ledger.outbox[#ledger.outbox+1] = {
         id=tostring(os.getComputerID())..":"..digits(ledger.seq), game="Slot Machine",
@@ -128,14 +152,28 @@ local function settle(newBalance)
     save()
 end
 
+local function recordCredit(balance)
+    local r=ledger.pending
+    if not (r.serial and blackTriple(r)) then return false end
+    -- Persist the bank confirmation before asking the host to release the award.
+    r.phase,r.newBalance="paid",balance
+    save()
+    return true
+end
+
 -- The bank has no transaction identifiers. Never guess or resend on timeout.
 local function recover()
     write("Administrator password: ")
     if read("*") ~= EXIT_PASSWORD then print("Access denied") return end
     local r = ledger.pending
     if not r then print("No unresolved round.") return end
+    if r.phase=="sync" or r.phase=="paid" then
+        print("Bank confirmed. Start the game to reconnect to the jackpot host.")
+        return
+    end
     print("Check the bank log for disk "..r.id)
-    print("Bet "..cash(r.bet).."   Prize "..cash(r.prize))
+    local prize=r.phase=="charge" and r.serial and "pending" or cash(r.prize)
+    print("Bet "..cash(r.bet).."   Prize "..prize)
     print("UTC ms "..digits(r.time).." / "..r.phase)
     if r.phase == "due" then
         if r.prize == 0 then settle() print("Round closed.")
@@ -147,8 +185,8 @@ local function recover()
     print("Type YES or NO only after checking.")
     local answer = read()
     if answer == "YES" then
-        if debit then funded() if r.prize == 0 then settle() end
-        else settle() end
+        if debit then funded() if r.phase=="due" and r.prize==0 then settle() end
+        elseif not recordCredit() then settle() end
     elseif answer == "NO" then
         if debit then ledger.pending = nil else r.phase = "due" end
         save()
@@ -157,6 +195,142 @@ local function recover()
 end
 if args[1] == "--recover" then recover() return end
 if ledger.pending and ledger.pending.phase=="due" and ledger.pending.prize==0 then settle() end
+
+-- The host plays too. It alone writes the shared total. Each member keeps
+-- one numbered transaction outstanding, so delivery retries are idempotent.
+local pool=ledger.pool
+local function deviceId(s)
+    local n=tonumber(s)
+    assert(integer(n) and n~=BANK_SERVER_ID, "Use a slot computer ID, not the bank ID")
+    return n
+end
+local function configure()
+    local cmd=args[1]
+    if not pool and ledger.pending then
+        print("Finish the old bank round, then restart to link the jackpot.")
+        return
+    end
+    if not pool and cmd~="host" and cmd~="join" then
+        print("This slot computer is "..computer)
+        print("On ONE cabinet type host and the other IDs.")
+        print("On each other cabinet type join and the host ID.")
+        write("Jackpot setup > ")
+        local words={}
+        for word in read():gmatch("%S+") do words[#words+1]=word end
+        args,cmd=words,words[1]
+    end
+    if cmd=="host" or cmd=="join" then
+        local host=cmd=="host" and computer or deviceId(args[2])
+        assert(cmd~="join" or (host~=computer and not args[3]), "Use join with one other computer ID")
+        assert(not pool or pool.host==host, "This cabinet is already linked to host "..tostring(pool and pool.host))
+        if not pool then
+            pool={host=host,serial=0,key=tostring(computer).."-"..digits(now())}
+            ledger.pool=pool
+            if host==computer then
+                pool.epoch=pool.key
+                pool.book={total=ledger.pot,revision=1,members={}}
+                pool.book.members[tostring(computer)]={key=pool.key,serial=0}
+                ledger.pot=0
+            end
+        end
+        if host==computer then
+            for i=2,#args do
+                local id=tostring(deviceId(args[i]))
+                pool.book.members[id]=pool.book.members[id] or {}
+            end
+        end
+        save()
+    end
+    assert(pool and integer(pool.host) and integer(pool.serial) and type(pool.key)=="string",
+        "Start with host and the other IDs, or join and the host ID")
+    if pool.host==computer then
+        assert(pool.book and integer(pool.book.total) and integer(pool.book.revision)
+            and pool.book.members[tostring(computer)].key==pool.key, "Check jackpot host data")
+    else
+        assert(not pool.book, "Start the jackpot host on its original computer")
+    end
+    print("Slot "..computer.." / Jackpot host "..pool.host)
+end
+configure()
+local book=pool and pool.book
+local shared={revision=-1,expires=0,nextSend=0}
+local function connected()
+    return pool and pool.epoch and shared.total~=nil and now()<shared.expires
+end
+local function poolText()
+    if connected() then return cash(shared.total) end
+    return pool and "Linking..." or "Restart"
+end
+local function syncing()
+    local r=ledger.pending
+    return r and (r.phase=="sync" or r.phase=="paid")
+end
+local function publish(id,member)
+    if not member.key then return end
+    local msg={epoch=pool.epoch,key=member.key,revision=book.revision,total=book.total,
+        serial=member.serial,bet=member.bet,award=member.award,paid=member.paid}
+    pcall(rednet.send,tonumber(id),msg,POOL_OUT)
+end
+local function publishAll()
+    for id,member in pairs(book.members) do publish(id,member) end
+end
+local function handlePool(sender,m)
+    if not book or type(m)~="table" or type(m.key)~="string" or #m.key>64 then return end
+    local id=tostring(sender)
+    local member=book.members[id]
+    if not member or (member.key and member.key~=m.key) then return end
+    local changed=false
+    if m.op=="link" then
+        if not member.key then
+            if not integer(m.seed) or not integer(book.total+m.seed) then return end
+            member.key,member.serial=m.key,0
+            book.total=book.total+m.seed
+            changed=true
+        end
+    elseif not member.key or m.epoch~=pool.epoch then return
+    elseif m.op=="bet" and m.serial==member.serial+1 then
+        if (member.award or 0)>0 and not member.paid then return end
+        if not integer(m.bet) or m.bet<BASE_BET or m.bet>MAX_BET or m.bet%BASE_BET~=0
+            or not integer(book.total+m.bet) or type(m.black)~="boolean" then return end
+        local reserved=0
+        for _,other in pairs(book.members) do
+            if not other.paid then reserved=reserved+(other.award or 0) end
+        end
+        book.total=book.total+m.bet
+        member.serial,member.bet,member.paid=m.serial,m.bet,false
+        member.award=m.black and book.total-reserved or 0
+        changed=true
+    elseif m.op=="paid" and m.serial==member.serial and (member.award or 0)>0
+        and not member.paid and member.award==m.award then
+        -- Only this particular confirmed black triple releases its reservation.
+        assert(book.total>=member.award,"Invalid jackpot reservation")
+        book.total=book.total-member.award
+        member.paid=true
+        changed=true
+    end
+    if changed then
+        book.revision=book.revision+1
+        save()
+        publishAll()
+    else
+        publish(id,member)
+    end
+end
+local function syncPool()
+    if not pool or now()<shared.nextSend then return end
+    local r=ledger.pending
+    local m={key=pool.key,epoch=pool.epoch,op="read"}
+    if not pool.epoch then
+        m.op,m.seed="link",ledger.pot
+    elseif syncing() then
+        m.serial=r.serial
+        if r.phase=="sync" then
+            m.op,m.bet,m.black="bet",r.bet,blackTriple(r)
+        else m.op,m.award="paid",r.prize end
+    end
+    shared.nextSend=now()+(m.op=="read" and 2000 or 750)
+    pcall(rednet.send,pool.host,m,POOL_IN)
+end
 
 local function findDevice(kind, preferred)
     if preferred then
@@ -167,7 +341,8 @@ local function findDevice(kind, preferred)
         if peripheral.getType(name) == kind then return name end
     end
 end
-local monitorName = assert(findDevice("monitor", MONITOR or args[1]), "Connect an Advanced Monitor")
+local monitorArg=args[1]~="host" and args[1]~="join" and args[1] or nil
+local monitorName = assert(findDevice("monitor", MONITOR or monitorArg), "Connect an Advanced Monitor")
 local mon = peripheral.wrap(monitorName)
 assert(mon.isColor(), "An Advanced Monitor is required")
 local speakerName = findDevice("speaker", "right") or findDevice("speaker")
@@ -185,9 +360,9 @@ local function stopAuto()
     state.auto, state.nextSpin = false, nil
 end
 local function locked()
-    return ledger.pending and ledger.pending.phase ~= "due" and not state.request
+    return ledger.pending and ledger.pending.phase ~= "due" and not state.request and not syncing()
 end
-local function busy() return state.request or state.spin end
+local function busy() return state.request or state.spin or syncing() end
 
 local function loadLimit(path)
     if not restore(path) then return {count=0, deadline=0} end
@@ -581,7 +756,7 @@ local function jackpotHeader()
     local large=H>=23
     local jy=large and 3 or 2
     local paid=celebrating()
-    local amount=cash(paid and state.prize or ledger.pot)
+    local amount=paid and cash(state.prize) or poolText()
     if H<20 then
         middle(3,(paid and "PAID  " or "JACKPOT  ")..amount,"4")
         return 5
@@ -593,9 +768,10 @@ local function jackpotHeader()
             dot(i%2==0 and x or P+1-x,y,i%3==0 and "0" or "4")
         end
     end
-    if large then middle(jy,paid and "B L A C K   D I A M O N D" or "P R O G R E S S I V E",paid and "0" or "3") end
+    if large then middle(jy,paid and "B L A C K   D I A M O N D" or "S H A R E D",paid and "0" or "3") end
     middle(jy+1,paid and "JACKPOT PAID" or (large and "J A C K P O T" or "PROGRESSIVE JACKPOT"),"4")
-    moneyArt(3*(jy+1)+1,amount)
+    if paid or connected() then moneyArt(3*(jy+1)+1,amount)
+    else middle(jy+3,pool and "Connecting to host "..pool.host or "Restart to link jackpot","4") end
     return jy+5
 end
 local function drawReels(top,bottom)
@@ -675,9 +851,11 @@ local function stakeKeys(y,h,compact)
 end
 local function actionKeys(y,h,compact)
     local w=floor(W*.60)
-    local available=not busy() and not state.auto and state.balance>=state.bet
-    local spinLabel=busy() and (state.spin and "SPINNING" or "BANK...") or ("SPIN "..cash(state.bet))
-    if compact then spinLabel=busy() and "BUSY" or "GO "..digits(state.bet) end
+    local available=connected() and not busy() and not state.auto and state.balance>=state.bet
+    local spinLabel=compact and "GO "..digits(state.bet) or "SPIN "..cash(state.bet)
+    if busy() then
+        spinLabel=compact and "BUSY" or (syncing() and "SYNCING" or state.spin and "SPINNING" or "BANK...")
+    end
     button(available and "spin" or nil,1,y,w,h,spinLabel,available and "b" or "a",
         available and "0" or "2",available and "3" or "8")
     local enabled=state.auto
@@ -687,6 +865,8 @@ local function actionKeys(y,h,compact)
         autoColor=="5" and "f" or "0",enabled and "5" or "8")
 end
 local function message()
+    if not connected() then return "Host offline" end
+    if syncing() then return "Syncing pot..." end
     if state.status~="" then
         if #state.status>W and state.win then return "+"..cash(state.prize) end
         if #state.status>W and state.request then return "Bank pending" end
@@ -695,7 +875,7 @@ local function message()
     return state.auto and "Auto active" or "Choose your bet"
 end
 local function controls()
-    local status=celebrating() and ("New jackpot  "..cash(ledger.pot)) or message()
+    local status=celebrating() and ("New jackpot  "..poolText()) or message()
     local n,t=remaining(state.limit)
     middle(H-7,status,state.win and "5" or "0")
     band(H-6,"a")
@@ -726,6 +906,7 @@ local function keypad(compact)
     else
         local dy=top-3
         middle(3,"CARD "..tostring(state.id)..(dy<6 and " / Enter PIN" or ""),"3")
+        if dy>=8 then middle(4,"Jackpot  "..poolText(),"4") end
         if dy>=6 then middle(dy-2,"Enter your 5-digit PIN","0") end
         for i=1,5 do
             local x=floor((W-19)/2)+1+(i-1)*4
@@ -758,13 +939,13 @@ local function payoutPage()
         text(W-1-#right,y,right,i==BLACK and "4" or "3",bar)
     end
     middle(H-4,"Jackpot chance  1% per spin","4")
-    middle(H-2,"All bets grow this jackpot.","2")
+    middle(H-2,"Shared jackpot  "..poolText(),"2")
     middle(H-1,"250 spins / 15 min break","3")
 end
 
 local function compactHome()
     band(1,"b")
-    middle(1,"POT "..cash(ledger.pot),"4","b")
+    middle(1,"POT "..poolText(),"4","b")
     middle(2,state.id and cash(state.balance) or "FLOPPY SLOTS","5")
     if H>=9 then
         local names={"CH","LE","BL","DI","77","BD"}
@@ -804,7 +985,10 @@ local function draw()
         local due=ledger.pending.phase=="due"
         middle(center-2,due and "Prize pending" or "Bank check","4")
         middle(center,due and (compact and "Reinsert card" or "Reinsert the winning card") or "Call an admin","0")
-        if not compact then middle(center+2,"Jackpot  "..cash(ledger.pot),"3") end
+        if not compact then middle(center+2,"Jackpot  "..poolText(),"3") end
+    elseif syncing() and not state.balance then
+        middle(center,"Syncing pot...","4")
+        middle(center+2,poolText(),"3")
     elseif state.info and not compact then
         header()
         payoutPage()
@@ -814,6 +998,7 @@ local function draw()
             middle(center-2,pause>0 and "Time to rest" or "Check floppy","4")
             middle(center,limitText(true),"0")
             if not compact then
+                middle(center-4,"Jackpot  "..poolText(),"4")
                 middle(center+2,pause>0 and "250 spins when the break ends" or "Insert a writable bank card","3")
             end
         else
@@ -924,7 +1109,8 @@ local function startSpin()
     if bet<BASE_BET or bet>betLimit() or bet%BASE_BET~=0 then
         state.status="Insufficient balance" stopAuto() return
     end
-    if not integer(ledger.pot+bet) then state.status="Jackpot storage full" stopAuto() return end
+    if not connected() then stopAuto() return end
+    if not integer(shared.total+bet) then state.status="Jackpot storage full" stopAuto() return end
     if not rednet.isOpen(modem) then state.status="Bank offline" stopAuto() return end
     local ok,limit=pcall(loadLimit,state.path)
     if not ok then state.limit=nil state.status="Check floppy storage" stopAuto() return end
@@ -933,7 +1119,7 @@ local function startSpin()
     if left<=0 then stopAuto() return end
     local reels={roll(1),roll(2),roll(3)}
     local r={id=state.id, name=state.name, time=now(), phase="charge", bet=bet,
-        reels=reels, prize=outcome(reels,bet,ledger.pot+bet)}
+        reels=reels, serial=pool.serial+1, prize=0}
     -- Reserve on the card before contacting the bank so changing machines cannot
     -- bypass a spin. An explicit decline restores the counter if still mounted.
     local reserved={count=SPIN_LIMIT-left+1,deadline=left==1 and now()+COOLDOWN_MS or 0}
@@ -956,7 +1142,7 @@ local function finishRound(session,newBalance)
     sendResults()
     local jackpot=r.prize>0 and r.reels[1]==BLACK
     playSound(r.prize>0 and r.reels[1] or 7)
-    if state.session~=session then
+    if not session or state.session~=session then
         state.reels={1,BLACK,5}
         state.status=""
         state.win=nil
@@ -976,7 +1162,6 @@ local function finishRound(session,newBalance)
 end
 
 local function startReels(session,newBalance)
-    funded()
     state.spin={tick=0,session=session,balance=newBalance}
     for i=1,3 do
         local strip={state.reels[i]}
@@ -1005,6 +1190,36 @@ local function advance()
     end
 end
 
+local function poolReply(sender,m)
+    if not pool or sender~=pool.host or type(m)~="table" or m.key~=pool.key
+        or type(m.epoch)~="string" or (pool.epoch and m.epoch~=pool.epoch)
+        or not integer(m.revision) or m.revision<shared.revision
+        or not integer(m.total) or not integer(m.serial) or m.serial<pool.serial then return end
+    local r=ledger.pending
+    if m.serial>pool.serial and not (r and r.phase=="sync" and m.serial==r.serial) then return end
+    if not pool.epoch then
+        if m.serial~=0 then return end
+        pool.epoch,ledger.pot=m.epoch,0
+        save()
+    end
+    shared.total,shared.revision,shared.expires=m.total,m.revision,now()+6000
+    if not syncing() or m.serial~=r.serial or m.bet~=r.bet or not integer(m.award) then return end
+    if r.phase=="sync" then
+        if m.paid or (blackTriple(r) and m.award<r.bet) or (not blackTriple(r) and m.award~=0) then return end
+        r.prize=outcome(r.reels,r.bet,m.award)
+        r.phase,pool.serial="due",r.serial
+        save()
+        local resume=state.resume
+        state.resume=nil
+        if resume then startReels(resume.session,resume.balance)
+        elseif r.prize==0 then settle() end
+        -- After a restart a prize waits for the original card and PIN.
+    elseif m.paid and m.award==r.prize then
+        finishRound(state.paidSession,r.newBalance)
+        state.paidSession=nil
+    end
+end
+
 local function bankReply(sender,msg)
     local q=state.request
     if not q or sender~=BANK_SERVER_ID or type(msg)~="table"
@@ -1028,7 +1243,10 @@ local function bankReply(sender,msg)
     elseif q.kind=="wit" then
         if msg[2] then
             if same then state.balance=balance end
-            startReels(q.session,balance)
+            funded()
+            state.resume={session=q.session,balance=balance}
+            shared.nextSend=0
+            syncPool()
         else
             stopAuto()
             if same then
@@ -1040,7 +1258,13 @@ local function bankReply(sender,msg)
         end
         state.oldLimit=nil
     elseif q.kind=="dep" then
-        if msg[2] then finishRound(q.session,balance)
+        if msg[2] then
+            if recordCredit(balance) then
+                state.paidSession=q.session
+                if same then state.balance=balance end
+                shared.nextSend=0
+                syncPool()
+            else finishRound(q.session,balance) end
         else
             stopAuto()
             ledger.pending.phase="due"
@@ -1091,6 +1315,9 @@ end
 local function run()
     resize()
     pollDisk()
+    -- Restore all displays immediately if the host rebooted mid-broadcast.
+    if book then publishAll() end
+    syncPool()
     draw()
     local tick=os.startTimer(.15)
     local nextPoll,nextSend=0,0
@@ -1117,6 +1344,8 @@ local function run()
         elseif ev=="timer" and a==tick then
             state.frame=state.frame+1
             if now()>=nextPoll then pollDisk() nextPoll=now()+350 end
+            if not connected() then stopAuto() end
+            syncPool()
             if state.request and now()>=state.request.deadline then bankError() end
             if state.spin then advance()
             elseif state.auto and state.nextSpin and now()>=state.nextSpin then startSpin() end
@@ -1131,6 +1360,8 @@ local function run()
             repaint=true
         elseif ev=="rednet_message" then
             if c==BANK_PROTOCOL then bankReply(a,b) repaint=true
+            elseif c==POOL_IN then handlePool(a,b)
+            elseif c==POOL_OUT then poolReply(a,b) repaint=true
             elseif c==ACK then acknowledged(a,b) end
         elseif ev=="monitor_resize" and a==monitorName then
             stopAuto()
@@ -1138,6 +1369,14 @@ local function run()
             resize()
             repaint=true
         elseif ev=="disk" or ev=="disk_eject" or ev=="peripheral" or ev=="peripheral_detach" then
+            if ev=="peripheral" and a==modem and peripheral.getType(a)=="modem" then
+                rednet.open(modem)
+                shared.nextSend=0
+                syncPool()
+            elseif ev=="peripheral_detach" and a==modem then
+                shared.expires=0
+                stopAuto()
+            end
             if ev=="disk_eject" and a==state.drive then changeDisk(nil,state.drive,nil) end
             pollDisk()
             repaint=true
