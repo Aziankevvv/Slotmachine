@@ -1,6 +1,10 @@
 -- Floppy Slots / Black Diamond. One playable cabinet hosts the shared jackpot.
 -- First start: floppy_v2 host <other IDs...> or floppy_v2 join <host ID>
 -- On a shared cable network, set MONITOR and DRIVE for this cabinet.
+-- Host only. Add this many dollars once when the game starts. No bank debit.
+local JACKPOT_BONUS = 0       -- Example: 5000 adds $5,000 to the existing jackpot.
+local JACKPOT_BONUS_ID = 1    -- Increase to 2, 3, ... for each new bonus.
+
 local BANK_SERVER_ID = 6829
 local ATM_NAME = "floppy-slots"
 local BANK_PROTOCOL = "banking"
@@ -273,6 +277,29 @@ local function publish(id,member)
 end
 local function publishAll()
     for id,member in pairs(book.members) do publish(id,member) end
+end
+local function applyJackpotBonus()
+    if not book or JACKPOT_BONUS == 0 then return end
+    local amount, id = JACKPOT_BONUS, JACKPOT_BONUS_ID
+    if not integer(amount) or not integer(id) or id < 1 then
+        print("Bonus skipped. Use a positive whole amount and ID.")
+        return
+    end
+    local last = book.lastBonusId or 0
+    if id <= last then
+        print("Bonus skipped. Last applied ID: "..digits(last))
+        return
+    end
+    local total = book.total + amount
+    if not integer(total) or tonumber(tostring(total)) ~= total or tonumber(tostring(id)) ~= id then
+        print("Bonus skipped. Amount or ID too large.")
+        return
+    end
+    -- Save the bonus ID with the total. Paying a jackpot never clears this ID.
+    book.total, book.lastBonusId = total, id
+    book.revision = book.revision + 1
+    save()
+    print("Bonus #"..digits(id).." added "..cash(amount)..". Jackpot "..cash(total))
 end
 local function handlePool(sender,m)
     if not book or type(m)~="table" or type(m.key)~="string" or #m.key>64 then return end
@@ -1316,7 +1343,10 @@ local function run()
     resize()
     pollDisk()
     -- Restore all displays immediately if the host rebooted mid-broadcast.
-    if book then publishAll() end
+    if book then
+        applyJackpotBonus()
+        publishAll()
+    end
     syncPool()
     draw()
     local tick=os.startTimer(.15)
