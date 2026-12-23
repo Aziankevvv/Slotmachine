@@ -32,15 +32,17 @@ local function cash(n)
     return "$" .. whole .. (n % 1 ~= 0 and string.format("%.2f", n % 1):sub(2) or "")
 end
 
--- Independent strips retain the ordinary V2 ratio of 30:25:18:12:5.
--- The three black probabilities multiply to exactly 1/100.
 local SYMBOL = {"Cherry", "Lemon", "Bell", "Diamond", "Seven", "Black gem"}
 local FACTOR = {2, 3, 5, 20, 50}
 local BLACK = 6
+-- One independent draw per row, with columns in SYMBOL order.
+-- Black triple: (4/325)(1/64)(13/25) = 1/10000.
+-- For each ordinary symbol with old weight w in {30,25,18,12,5}, the
+-- product of its three probabilities is still (7/15) * (w/90)^3.
 local STRIPS = {
-    {30,25,18,12,5,18},    -- 18/108 = 1/6
-    {60,50,36,24,10,45},   -- 45/225 = 1/5
-    {210,175,126,84,35,270} -- 270/900 = 3/10
+    { 960,  800,  585, 384, 160,   36}, -- 36/2925 = 4/325
+    { 210,  175,  126,  84,  35,   10}, -- 10/640  = 1/64
+    {1950, 1625, 1152, 780, 325, 6318}  -- 6318/12150 = 13/25
 }
 local totals = {}
 for i,row in ipairs(STRIPS) do
@@ -965,7 +967,7 @@ local function payoutPage()
         local right=i==BLACK and "Jackpot" or FACTOR[i].."x bet"
         text(W-1-#right,y,right,i==BLACK and "4" or "3",bar)
     end
-    middle(H-4,"Jackpot chance  1% per spin","4")
+    middle(H-4,"Jackpot chance  0.01% per spin","4")
     middle(H-2,"Shared jackpot  "..poolText(),"2")
     middle(H-1,"250 spins / 15 min break","3")
 end
